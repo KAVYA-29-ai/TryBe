@@ -35,7 +35,9 @@ export function buildContext(snap: StudentSnapshot): string {
   const ctx = {
     student: {
       name: student.name.split(' ')[0],
+      bio: student.bio?.slice(0, 500) || null,
       college: student.college,
+      location: student.location,
       experienceLevel: student.career.experienceLevel,
       weeklyLearningHours: student.career.weeklyLearningHours,
       interests: student.interests,

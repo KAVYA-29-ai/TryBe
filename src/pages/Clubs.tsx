@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CLUBS } from '../data/clubs';
 import { useApp } from '../context/AppContext';
+import { clubService, mapClubRow } from '../services/clubService';
+import type { Club } from '../data/types';
 
 const CATEGORIES = ['All Clubs', 'Technology', 'Arts & Design', 'Business', 'Social Impact', 'Sports', 'Gaming'];
 
@@ -11,13 +12,33 @@ function normalize(s: string) {
 
 export default function Clubs() {
   const { joinedClubs, joinClub, leaveClub, getClubMemberCount, showToast } = useApp();
+  const [clubs, setClubs] = useState<Club[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All Clubs');
 
-  const glaClubs = CLUBS.filter(c => c.collegeId === 'gla-university');
-  const myClubs = CLUBS.filter(c => joinedClubs.has(c.id));
+  useEffect(() => {
+    let active = true;
+    clubService.getClubs({ collegeName: 'GLA University' })
+      .then(rows => {
+        if (active) setClubs(rows.map(mapClubRow));
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load clubs.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
 
-  const filteredGlaClubs = glaClubs.filter(club => {
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const myClubs = clubs.filter(c => joinedClubs.has(c.id));
+
+  const filteredGlaClubs = clubs.filter(club => {
     const matchesSearch =
       !search ||
       normalize(club.title + club.description + club.category + club.tags.join(' ')).includes(
@@ -27,6 +48,16 @@ export default function Clubs() {
       activeCategory === 'All Clubs' || club.category === activeCategory;
     return matchesSearch && matchesCategory;
   });
+
+  const toggleClub = async (clubId: string, joined: boolean) => {
+    await (joined ? leaveClub(clubId) : joinClub(clubId));
+    try {
+      const rows = await clubService.getClubs({ collegeName: 'GLA University' });
+      setClubs(rows.map(mapClubRow));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to refresh clubs.', 'error');
+    }
+  };
 
   return (
     <div className="flex-1 overflow-y-auto bg-background relative z-10">
@@ -123,7 +154,11 @@ export default function Clubs() {
           ))}
         </div>
 
-        {filteredGlaClubs.length === 0 ? (
+        {isLoading ? (
+          <div className="py-16 text-center text-on-surface-variant">Loading GLA clubs...</div>
+        ) : loadError ? (
+          <div className="py-16 text-center text-error">{loadError}</div>
+        ) : filteredGlaClubs.length === 0 ? (
           <div className="text-center py-16 text-on-surface-variant">
             <span className="material-symbols-outlined text-4xl mb-4 block">group_off</span>
             <p className="font-body-md">No clubs found{search ? ` for "${search}"` : ''}.</p>
@@ -187,7 +222,7 @@ export default function Clubs() {
                       View
                     </Link>
                     <button
-                      onClick={() => (joined ? leaveClub(club.id) : joinClub(club.id))}
+                      onClick={() => void toggleClub(club.id, joined)}
                       className={`flex-1 py-2 rounded-lg font-label-md transition-all cursor-pointer ${
                         joined
                           ? 'bg-surface-container-high text-on-surface border border-outline-variant hover:bg-error-container hover:text-on-error-container'
@@ -203,14 +238,6 @@ export default function Clubs() {
           </div>
         )}
 
-        <div className="mt-xl flex justify-center">
-          <button 
-            onClick={() => showToast('All current campus clubs loaded!', 'info')}
-            className="px-xl py-3 rounded-full border border-outline-variant text-on-surface hover:border-primary hover:text-primary transition-colors font-label-md cursor-pointer"
-          >
-            All Communities Loaded
-          </button>
-        </div>
       </div>
     </div>
   );

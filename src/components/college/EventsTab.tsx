@@ -1,17 +1,71 @@
+import { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { getEventsByCollege } from '../../data/events';
+import type { Event } from '../../data/types';
+import { eventService } from '../../services/eventService';
+import { collegeService } from '../../services/collegeService';
+import { AdminEventForm } from './AdminEventForm';
 
-const COLLEGE_ID = 'gla-university';
-
-export function EventsTab() {
+export function EventsTab({ collegeId }: { collegeId: string }) {
   const { rsvpdEvents, interestedEvents, rsvpEvent, cancelRsvp, markInterested, removeInterested } = useApp();
-  const events = getEventsByCollege(COLLEGE_ID);
+  const [events, setEvents] = useState<Event[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [canCreateEvents, setCanCreateEvents] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setIsLoading(true);
+    setLoadError('');
+    if (!collegeId) {
+      setEvents([]);
+      setLoadError('Join a college to view its events.');
+      setIsLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    Promise.all([
+      eventService.getUpcomingEvents({ collegeId }),
+      collegeService.getMyRole(collegeId),
+    ])
+      .then(([rows, role]) => {
+        if (active) {
+          setEvents(rows);
+          setCanCreateEvents(role === 'admin');
+        }
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load events.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [collegeId]);
 
   const featured = events.find(e => e.isFeatured);
   const rest = events.filter(e => !e.isFeatured);
 
+  if (isLoading) {
+    return <div className="flex-1 py-12 text-center text-on-surface-variant">Loading campus events...</div>;
+  }
+
+  if (loadError) {
+    return <div role="alert" className="flex-1 py-12 text-center text-error">{loadError}</div>;
+  }
+
   return (
     <div className="flex-1 flex flex-col gap-lg max-w-[700px]">
+      {canCreateEvents && (
+        <AdminEventForm
+          collegeId={collegeId}
+          onCreated={async () => setEvents(await eventService.getUpcomingEvents({ collegeId }))}
+        />
+      )}
       <div className="flex flex-col gap-lg">
         {/* Featured Event */}
         {featured && (

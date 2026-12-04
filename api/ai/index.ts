@@ -62,8 +62,33 @@ async function callGroq(
       model,
       messages,
       temperature: 0.35,
-      max_tokens: 2500,
-      top_p: 0.9,
+      max_completion_tokens: 2500,
+      response_format: { type: 'json_object' },
+    }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  return data.choices?.[0]?.message?.content ?? null;
+}
+
+async function callGrok(
+  apiKey: string,
+  messages: ChatMessage[],
+  model: string,
+): Promise<string | null> {
+  const res = await fetch('https://api.x.ai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.35,
+      max_completion_tokens: 2000,
       response_format: { type: 'json_object' },
     }),
   });
@@ -112,13 +137,15 @@ export default async function handler(
     return;
   }
 
+  const grokKey = process.env.GROK_API_KEY || '';
+  const grokModel = process.env.GROK_MODEL || 'grok-4.7';
   const groqKey = process.env.GROQ_API_KEY || '';
   const groqModel = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
   const geminiKey = process.env.GEMINI_API_KEY || '';
   const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
-  const hasProvider = Boolean(groqKey || geminiKey);
-  const activeProvider = groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
+  const hasProvider = Boolean(grokKey || groqKey || geminiKey);
+  const activeProvider = grokKey ? 'grok' : groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
 
   if (req.method === 'GET') {
     return send(res, 200, { available: hasProvider, provider: activeProvider });
@@ -189,10 +216,19 @@ export default async function handler(
 
   let text: string | null = null;
 
-  // Try Groq first (ultra-fast)
+  // Try xAI Grok first.
+  if (grokKey) {
+    try {
+      text = await callGrok(grokKey, chatMessages, grokModel);
+    } catch {
+      text = null;
+    }
+  }
+
+  // Fall back to Groq if Grok failed or isn't configured.
   if (groqKey) {
     try {
-      text = await callGroq(groqKey, chatMessages, groqModel);
+      if (!text) text = await callGroq(groqKey, chatMessages, groqModel);
     } catch {
       text = null;
     }

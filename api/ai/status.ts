@@ -13,10 +13,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
+  const grokKey = process.env.GROK_API_KEY || '';
   const groqKey = process.env.GROQ_API_KEY || '';
   const geminiKey = process.env.GEMINI_API_KEY || '';
-  const available = Boolean(groqKey || geminiKey);
-  const provider = groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
+  const available = Boolean(grokKey || groqKey || geminiKey);
+  const provider = grokKey ? 'grok' : groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
 
   res.statusCode = 200;
   res.end(JSON.stringify({ available, provider }));

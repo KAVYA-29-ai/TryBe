@@ -1,45 +1,7 @@
-import { useState, useRef, type FormEvent } from 'react';
+import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { useApp } from '../../context/AppContext';
 import type { Post, Comment } from '../../data/types';
-
-const COLLEGE_ID = 'gla-university';
-const CURRENT_USER_AVATAR =
-  'https://lh3.googleusercontent.com/aida-public/AB6AXuALGkZg4umnZu-tLOdOYdz0Vnj_OQIO0WmriQJX0_RE30b2Y4w--HOkOne1Y1BmYb3ihB2ex_VUfC0uiboeT3w4POkPSKt3FRyzPQmvGv7ZDPohfY6-KmdOv01SmAeZTvw2vowFicPX7KG_RnaFOhlQEOdu8ArQUo7SUNZGSiX0CsDimvZRnhOkEyJUSZl2Ol5TjPXtrAqbB7Ja_InLmdqZ9j8D3OonDOzHTNLO-8Y5pAdykQ0WGs2z';
-
-// Seed posts that always show until user creates their own
-const SEED_POSTS: Post[] = [
-  {
-    id: 'seed-gla-1',
-    authorId: 'gla-admin',
-    authorName: 'GLA Administration',
-    authorAvatar: '',
-    authorMajor: 'Official',
-    collegeId: COLLEGE_ID,
-    content:
-      'Mid-semester examinations for all B.Tech programs will commence from October 15th. Please check the university portal for detailed date sheets and seating arrangements. Library hours extended until midnight.',
-    tag: 'Academics',
-    likes: 245,
-    liked: false,
-    commentsCount: 32,
-    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'seed-gla-2',
-    authorId: 'priya-sharma',
-    authorName: 'Priya Sharma',
-    authorAvatar:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBzSrOPjCm9XqfTTHYXSZpe3BbQs-Jm3dHw_yMaDagkljza4jaOWYta1XqeXWCYMn49nCsLRt_ImjXFAJCSOHd9-j86P01mGNfASwaYKBRItPlBgr3PDBIZZmC62RlE17MrNhDjBzvkrEfDba8cee9INw9Py_3p_gsOpi_boQEr_w2ZVOsQEH_2tRc4tpUU-zaaeUwHwlZMoWXg8zvEWf2slbdt49Q6C3gUdC4Ll8QWjdWKHQlb3jqx',
-    authorMajor: 'B.Tech CS',
-    collegeId: COLLEGE_ID,
-    content:
-      'Hey everyone, I left my matte black boAt headphones in Academic Block 3, Room 302 after the OS lecture today. If anyone found them, please let me know. Coffee is on me! ☕️',
-    tag: 'Lost & Found',
-    likes: 12,
-    liked: false,
-    commentsCount: 4,
-    createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
-  },
-];
+import { postService } from '../../services/postService';
 
 function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
@@ -51,12 +13,14 @@ function timeAgo(iso: string): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-export function FeedTab() {
-  const { collegePosts, addCollegePost, likePost, unlikePost, likedPosts, addComment, comments, userProfile, showToast } =
+export function FeedTab({ collegeId }: { collegeId: string }) {
+  const { addCollegePost, likePost, unlikePost, likedPosts, addComment, userProfile, showToast } =
     useApp();
 
-  const userPosts = collegePosts[COLLEGE_ID] ?? [];
-  const allPosts: Post[] = [...userPosts, ...SEED_POSTS];
+  const [serverPosts, setServerPosts] = useState<Post[]>([]);
+  const [isLoadingPosts, setIsLoadingPosts] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const allPosts = serverPosts;
 
   const [postText, setPostText] = useState('');
   const [postTag, setPostTag] = useState('Campus Update');
@@ -64,9 +28,39 @@ export function FeedTab() {
   const [postError, setPostError] = useState('');
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [expandedComments, setExpandedComments] = useState<Set<string>>(new Set());
+  const [loadedComments, setLoadedComments] = useState<Record<string, Comment[]>>({});
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  const handleCreatePost = (e: FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    if (!collegeId) {
+      setServerPosts([]);
+      setLoadError('Join a college to view its campus feed.');
+      setIsLoadingPosts(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setIsLoadingPosts(true);
+    setLoadError('');
+    postService.getHomeFeed({ collegeId, limit: 30 })
+      .then(posts => {
+        if (active) setServerPosts(posts);
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load campus posts.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingPosts(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [collegeId]);
+
+  const handleCreatePost = async (e: FormEvent) => {
     e.preventDefault();
     if (!postText.trim()) {
       setPostError('Post content cannot be empty.');
@@ -77,12 +71,12 @@ export function FeedTab() {
     setIsSubmitting(true);
 
     const newPost: Post = {
-      id: `post-${Date.now()}`,
+      id: '',
       authorId: userProfile.username,
       authorName: userProfile.name,
       authorAvatar: userProfile.avatar,
       authorMajor: userProfile.college,
-      collegeId: COLLEGE_ID,
+      collegeId,
       content: postText.trim(),
       tag: postTag,
       likes: 0,
@@ -91,46 +85,81 @@ export function FeedTab() {
       createdAt: new Date().toISOString(),
     };
 
-    // Simulate slight async delay
-    setTimeout(() => {
-      addCollegePost(COLLEGE_ID, newPost);
-      setPostText('');
+    try {
+      const saved = await addCollegePost(collegeId, newPost);
+      if (saved) {
+        setPostText('');
+        try {
+          setServerPosts(await postService.getHomeFeed({ collegeId, limit: 30 }));
+        } catch (error) {
+          setLoadError(error instanceof Error ? error.message : 'Post was saved, but the feed could not be refreshed.');
+        }
+      }
+    } finally {
       setIsSubmitting(false);
-    }, 200);
-  };
-
-  const handleLike = (post: Post) => {
-    if (likedPosts.has(post.id)) {
-      unlikePost(post.id);
-    } else {
-      likePost(post.id);
     }
   };
 
-  const toggleComments = (postId: string) => {
-    setExpandedComments(prev => {
-      const next = new Set(prev);
-      next.has(postId) ? next.delete(postId) : next.add(postId);
-      return next;
-    });
+  const handleLike = async (post: Post) => {
+    if (likedPosts.has(post.id)) {
+      await unlikePost(post.id);
+    } else {
+      await likePost(post.id);
+    }
+
+    try {
+      setServerPosts(await postService.getHomeFeed({ collegeId, limit: 30 }));
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to refresh post reactions.');
+    }
   };
 
-  const handleAddComment = (postId: string) => {
+  const toggleComments = async (postId: string) => {
+    if (expandedComments.has(postId)) {
+      setExpandedComments(prev => {
+        const next = new Set(prev);
+        next.delete(postId);
+        return next;
+      });
+      return;
+    }
+
+    if (loadedComments[postId] === undefined) {
+      try {
+        const loaded = await postService.getPostComments(postId);
+        setLoadedComments(prev => ({ ...prev, [postId]: loaded }));
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Unable to load comments.', 'error');
+        return;
+      }
+    }
+
+    setExpandedComments(prev => new Set(prev).add(postId));
+  };
+
+  const handleAddComment = async (postId: string) => {
     const text = commentInputs[postId]?.trim();
     if (!text) return;
 
     const comment: Comment = {
       id: `comment-${Date.now()}`,
       postId,
-      authorId: 'current-user',
-      authorName: 'Alex (You)',
-      authorAvatar: CURRENT_USER_AVATAR,
+      authorId: userProfile.username,
+      authorName: userProfile.name,
+      authorAvatar: userProfile.avatar,
       text,
       createdAt: new Date().toISOString(),
     };
 
-    addComment(postId, comment);
-    setCommentInputs(prev => ({ ...prev, [postId]: '' }));
+    if (await addComment(postId, comment)) {
+      setCommentInputs(prev => ({ ...prev, [postId]: '' }));
+      try {
+        const savedComments = await postService.getPostComments(postId);
+        setLoadedComments(prev => ({ ...prev, [postId]: savedComments }));
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Comment was saved, but comments could not be refreshed.', 'error');
+      }
+    }
   };
 
   return (
@@ -144,7 +173,7 @@ export function FeedTab() {
           <img
             alt="You"
             className="w-10 h-10 rounded-full object-cover border border-outline-variant shrink-0"
-            src={CURRENT_USER_AVATAR}
+            src={userProfile.avatar}
           />
           <textarea
             ref={inputRef}
@@ -203,9 +232,12 @@ export function FeedTab() {
       </form>
 
       {/* Posts feed */}
-      {allPosts.map(post => {
+      {loadError && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{loadError}</p>}
+      {isLoadingPosts ? (
+        <p className="py-xl text-center text-on-surface-variant">Loading campus posts...</p>
+      ) : allPosts.map(post => {
         const isLiked = likedPosts.has(post.id) || post.liked;
-        const postComments = comments[post.id] ?? [];
+        const postComments = loadedComments[post.id] ?? [];
         const showComments = expandedComments.has(post.id);
         const likeCount = post.likes;
 
@@ -266,7 +298,7 @@ export function FeedTab() {
                 >
                   <span className="material-symbols-outlined group-hover:scale-110 transition-transform" aria-hidden="true">comment</span>
                   <span className="font-label-md text-label-md">
-                    {post.commentsCount + postComments.length}
+                    {Math.max(post.commentsCount, postComments.length)}
                   </span>
                 </button>
               </div>
@@ -309,7 +341,7 @@ export function FeedTab() {
                 <div className="flex gap-sm items-center mt-xs">
                   <img
                     className="w-7 h-7 rounded-full object-cover border border-outline-variant shrink-0"
-                    src={CURRENT_USER_AVATAR}
+                    src={userProfile.avatar}
                     alt="You"
                   />
                   <input
@@ -335,7 +367,7 @@ export function FeedTab() {
         );
       })}
 
-      {allPosts.length === 0 && (
+      {!isLoadingPosts && !loadError && allPosts.length === 0 && (
         <div className="text-center py-16 text-on-surface-variant">
           <span className="material-symbols-outlined text-4xl mb-4 block">dynamic_feed</span>
           <p className="font-body-md">No posts yet. Be the first to share!</p>

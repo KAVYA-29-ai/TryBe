@@ -10,6 +10,7 @@ export default function Layout() {
     toast,
     notifications,
     isAuthenticated,
+    isCollegeAdmin,
   } = useApp();
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -148,6 +149,13 @@ export default function Layout() {
               My College
             </span>
           </Link>
+
+          {isCollegeAdmin && (
+            <Link className={getNavClass('/admin')} to="/admin">
+              <span className="material-symbols-outlined text-xl">admin_panel_settings</span>
+              <span className="font-label-md text-label-md">Admin</span>
+            </Link>
+          )}
 
 
           <Link className={getNavClass('/clubs')} to="/clubs">
@@ -353,6 +361,17 @@ export default function Layout() {
 
         {/* Right Actions */}
         <div className="flex items-center gap-xs">
+
+          {isCollegeAdmin && (
+            <Link
+              to="/admin"
+              className="h-10 flex items-center justify-center gap-1 rounded-full px-2 text-on-surface-variant hover:text-primary hover:bg-surface-container-high transition-colors"
+              aria-label="Admin dashboard"
+            >
+              <span className="material-symbols-outlined text-[24px]">admin_panel_settings</span>
+              <span className="text-xs font-medium">Admin</span>
+            </Link>
+          )}
 
           {/* Notification */}
           <Link

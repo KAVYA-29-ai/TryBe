@@ -1,3 +1,5 @@
+import type { CareerProfile } from '../career/types';
+
 export type Json =
   | string
   | number
@@ -57,6 +59,9 @@ export interface Database {
           headline: string | null;
           avatar_url: string | null;
           cover_image_url: string | null;
+          skills: string[];
+          interests: string[];
+          career_profile: CareerProfile | null;
           location_country: string | null;
           location_state: string | null;
           location_city: string | null;
@@ -81,6 +86,9 @@ export interface Database {
           headline?: string | null;
           avatar_url?: string | null;
           cover_image_url?: string | null;
+          skills?: string[];
+          interests?: string[];
+          career_profile?: CareerProfile | null;
           location_country?: string | null;
           location_state?: string | null;
           location_city?: string | null;
@@ -765,6 +773,38 @@ export interface Database {
       };
     };
     Functions: {
+      admin_create_college: {
+        Args: {
+          p_name: string;
+          p_short_name?: string | null;
+          p_location_city?: string | null;
+          p_location_state?: string | null;
+          p_description?: string | null;
+        };
+        Returns: string;
+      };
+      admin_create_club: {
+        Args: {
+          p_college_id: string;
+          p_name: string;
+          p_category?: string | null;
+          p_description?: string | null;
+          p_join_policy?: ClubJoinPolicy;
+        };
+        Returns: string;
+      };
+      admin_update_college_member_role: {
+        Args: { p_college_id: string; p_user_id: string; p_role: string };
+        Returns: undefined;
+      };
+      admin_remove_college_member: {
+        Args: { p_college_id: string; p_user_id: string };
+        Returns: undefined;
+      };
+      admin_update_club_member_role: {
+        Args: { p_club_id: string; p_user_id: string; p_role: ClubMemberRole };
+        Returns: undefined;
+      };
       toggle_post_reaction: {
         Args: { p_post_id: string; p_reaction?: ReactionType };
         Returns: Json;

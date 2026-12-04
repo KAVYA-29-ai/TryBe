@@ -5,8 +5,8 @@ import { hashString } from '../career/engine/util';
 // UI components never talk to a model directly and never contain prompts.
 //
 // The browser only ever talks to a TRYBE endpoint (default `/api/ai`, served by
-// server/aiProxy.ts in `npm run dev` / `npm run preview`). The model API key lives
-// on that server (GEMINI_API_KEY) and is never bundled into client code.
+// server/aiProxy.ts in `npm run dev` / `npm run preview`). Model API keys live
+// on that server (GROK_API_KEY, GROQ_API_KEY, GEMINI_API_KEY) and are never bundled.
 // ─────────────────────────────────────────
 
 const BASE: string =

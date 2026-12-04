@@ -8,6 +8,7 @@ import { DEFAULT_CAREER_PROFILE } from '../src/career/data/defaults';
 import { buildSampleOpportunities } from '../src/career/data/opportunities';
 import { CAREER_ROLES, getRole } from '../src/career/data/roles';
 import { SKILL_PLAYBOOKS } from '../src/career/data/skills';
+import { INITIAL_PROJECTS } from '../src/data/projects';
 import { buildSnapshot, buildRoadmapContext, EMPTY_CAREER } from '../src/career/engine/snapshot';
 import { deriveSkills } from '../src/career/engine/skills';
 import {
@@ -18,6 +19,7 @@ import { MATCH_WEIGHTS, projectToOpportunity } from '../src/career/engine/opport
 import { answerLocally, SUGGESTED_QUESTIONS } from '../src/career/engine/copilotLocal';
 import { buildMentorInsights, buildSessionPlan, fallbackSessionSummary } from '../src/career/engine/mentor';
 import { buildMenteeRecords } from '../src/career/engine/mentees';
+import { buildContext } from '../src/ai/prompts';
 import {
   validateCopilot, validateMentorInsights, validateSessionSummary, validateRoadmapNotes,
   validateOpportunityExplanation, extractJson, cleanText,
@@ -328,6 +330,15 @@ test('demo mentees differ meaningfully (behind pace / weak assessment / strong)'
 });
 
 console.log('\nAI output guards');
+test('AI prompt context includes current profile bio and location', () => {
+  const snap = buildSnapshot(withRoadmap(kavya({
+    bio: 'Updated profile bio',
+    location: 'Updated profile location',
+  })), opps, nowIso);
+  const context = buildContext(snap);
+  assert.ok(context.includes('Updated profile bio'));
+  assert.ok(context.includes('Updated profile location'));
+});
 test('extractJson handles fences / prose and rejects garbage', () => {
   assert.deepEqual(extractJson('```json\n{"a":1}\n```'), { a: 1 });
   assert.deepEqual(extractJson('Sure! Here you go: {"a":1} hope that helps'), { a: 1 });

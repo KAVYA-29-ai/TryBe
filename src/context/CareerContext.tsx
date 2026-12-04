@@ -151,6 +151,7 @@ export function CareerProvider({ children }: { children: ReactNode }) {
     (roadmap: Roadmap | null, assess: AssessmentResult[] = assessments): StudentRecord => ({
       id: SELF_ID,
       name: userProfile.name,
+      bio: userProfile.bio,
       avatar: userProfile.avatar,
       college: userProfile.college,
       skills: userProfile.skills,

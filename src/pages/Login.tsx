@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
+import { authService } from '../services/authService';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -12,6 +12,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,35 +26,29 @@ export default function Login() {
     }
 
     setError('');
-
-    // Attempt Supabase sign-in if online
+    setIsSubmitting(true);
     try {
-      const { data, error: authError } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-
-      if (!authError && data?.user) {
-        login(data.user.email || email, data.user.user_metadata?.full_name);
-        navigate('/home');
-        return;
-      }
-    } catch {
-      // Fallback to local session
+      const { user } = await authService.signIn(email.trim(), password);
+      login(user.email || email, user.user_metadata?.display_name);
+      navigate('/home');
+    } catch (loginError) {
+      setError(loginError instanceof Error ? loginError.message : 'Unable to log in.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const derivedName = email.split('@')[0].split('.')[0];
-    const formattedName = derivedName.charAt(0).toUpperCase() + derivedName.slice(1);
-    login(email, formattedName);
-    navigate('/home');
   };
 
-  const handleForgotPassword = () => {
+  const handleForgotPassword = async () => {
     if (!email.trim() || !email.includes('@')) {
-      showToast('Please enter your university email address first.', 'error');
+      setError('Please enter a valid email address first.');
       return;
     }
-    showToast(`Password reset link sent to ${email}.`, 'info');
+    try {
+      await authService.resetPassword(email.trim());
+      showToast('Password reset email sent.', 'info');
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : 'Unable to send password reset email.');
+    }
   };
 
   return (
@@ -106,7 +101,7 @@ export default function Login() {
           {/* Login Form */}
           <form onSubmit={handleLogin} className="flex flex-col gap-md">
             <div>
-              <label className="block font-label-sm text-label-sm text-on-surface mb-xs" htmlFor="email">Email or College ID</label>
+              <label className="block font-label-sm text-label-sm text-on-surface mb-xs" htmlFor="email">Email address</label>
               <input 
                 className="w-full h-12 bg-surface-container-low border border-outline-variant rounded-lg px-md font-body-md text-body-md text-on-surface focus:outline-none focus:border-primary-container focus:ring-1 focus:ring-primary-container transition-all placeholder:text-on-surface-variant/50" 
                 id="email" 
@@ -158,28 +153,9 @@ export default function Login() {
               transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
               className="w-full h-12 mt-xs bg-secondary-container hover:bg-[#9b3141] text-on-secondary-container font-label-md text-label-md rounded-lg transition-colors flex items-center justify-center gap-2 relative group overflow-hidden border border-transparent hover:border-on-secondary-container/20 cursor-pointer" 
               type="submit"
+              disabled={isSubmitting}
             >
-              <span className="relative z-10">Log In</span>
-            </motion.button>
-
-            <div className="flex items-center gap-sm my-xs opacity-70">
-              <div className="h-px bg-outline-variant flex-1"></div>
-              <span className="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider">or continue with</span>
-              <div className="h-px bg-outline-variant flex-1"></div>
-            </div>
-
-            <motion.button 
-              whileTap={{ scale: 0.97 }}
-              transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
-              className="w-full h-12 bg-surface-container-low border border-outline-variant hover:bg-surface-container hover:border-outline rounded-lg flex items-center justify-center gap-sm transition-colors text-on-surface font-label-md text-label-md group cursor-pointer" 
-              type="button" 
-              onClick={() => {
-                login('guest@university.edu', 'Alex Rivera');
-                navigate('/home');
-              }}
-            >
-              <span className="material-symbols-outlined text-primary text-[20px]">bolt</span>
-              Explore as Guest Student (Demo Access)
+              <span className="relative z-10">{isSubmitting ? 'Logging in...' : 'Log In'}</span>
             </motion.button>
           </form>
 

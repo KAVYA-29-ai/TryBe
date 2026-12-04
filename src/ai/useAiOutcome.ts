@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isAiAvailable, type AiOutcome } from './aiService';
+import { failureOutcome, isAiAvailable, type AiOutcome } from './aiService';
 
 /**
  * Shows the rules-based `fallback` immediately and upgrades to an AI result when the AI
@@ -27,13 +27,43 @@ export function useAiOutcome<T>(opts: {
     let cancelled = false;
     setState(prev => (prev.sig === signature ? prev : { sig: signature, outcome: null }));
     void isAiAvailable().then(available => {
-      if (!available || cancelled) return;
+      if (cancelled) return;
+      if (!available) {
+        setState({
+          sig: signature,
+          outcome: failureOutcome('unavailable', fallbackRef.current),
+        });
+        return;
+      }
       setLoading(true);
-      fetcherRef.current(nonce > 0).then(o => {
-        if (cancelled) return;
-        setState({ sig: signature, outcome: o });
+      void fetcherRef.current(nonce > 0)
+        .then(outcome => {
+          if (!cancelled) {
+            setState({
+              sig: signature,
+              outcome: outcome ?? failureOutcome('invalid', fallbackRef.current),
+            });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setState({
+              sig: signature,
+              outcome: failureOutcome('network', fallbackRef.current),
+            });
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }).catch(() => {
+      if (!cancelled) {
+        setState({
+          sig: signature,
+          outcome: failureOutcome('network', fallbackRef.current),
+        });
         setLoading(false);
-      });
+      }
     });
     return () => {
       cancelled = true;

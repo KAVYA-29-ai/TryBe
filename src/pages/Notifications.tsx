@@ -1,14 +1,41 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 
 export default function Notifications() {
     const {
         notifications,
+        markNotificationRead,
+        setConnectionStatus,
+        showToast,
     } = useApp();
+    const [busyNotificationId, setBusyNotificationId] = useState('');
 
     const unread = notifications.filter(
         (notification) => !notification.read
     );
+
+    const respondToConnection = async (notificationId: string, connectionId: string, action: 'accept' | 'reject') => {
+        setBusyNotificationId(notificationId);
+        try {
+            const { error } = await supabase.rpc(
+                action === 'accept' ? 'accept_connection_request' : 'reject_connection_request',
+                { p_connection_id: connectionId }
+            );
+            if (error) throw error;
+            await markNotificationRead(notificationId);
+            const notification = notifications.find(item => item.id === notificationId);
+            if (notification?.actorId) {
+                await setConnectionStatus(notification.actorId, action === 'accept' ? 'connected' : 'none');
+            }
+            showToast(action === 'accept' ? 'Connection request accepted.' : 'Connection request rejected.', 'info');
+        } catch (actionError) {
+            showToast(actionError instanceof Error ? actionError.message : `Unable to ${action} connection request.`, 'error');
+        } finally {
+            setBusyNotificationId('');
+        }
+    };
 
     return (
         <div className="flex-1 min-h-screen bg-background">
@@ -71,15 +98,16 @@ export default function Notifications() {
 
                         </div>
                     ) : (
-                        notifications.map((notification) => (
-
-                            <div
-                                key={notification.id}
-                                className={`p-md flex gap-md border-b border-outline-variant last:border-b-0 ${!notification.read
-                                        ? 'bg-primary-container/10'
-                                        : ''
-                                    }`}
-                            >
+                        notifications.map(notification => {
+                            const connectionId = notification.entityId;
+                            return (
+                                <div
+                                    key={notification.id}
+                                    className={`p-md flex gap-md border-b border-outline-variant last:border-b-0 ${!notification.read
+                                            ? 'bg-primary-container/10'
+                                            : ''
+                                        }`}
+                                >
 
                                 {/* Icon */}
                                 <div className="w-11 h-11 rounded-full bg-primary-container/20 text-primary flex items-center justify-center shrink-0">
@@ -114,11 +142,40 @@ export default function Notifications() {
                                         {notification.timestamp}
                                     </p>
 
+                                    {notification.type === 'connection_request' && !notification.read && connectionId && (
+                                        <div className="mt-md flex flex-wrap gap-sm">
+                                            {notification.actorId && (
+                                                <Link
+                                                    to={`/messages?userId=${encodeURIComponent(notification.actorId)}`}
+                                                    className="rounded-lg border border-outline-variant px-md py-sm text-sm text-on-surface hover:border-primary"
+                                                >
+                                                    Message
+                                                </Link>
+                                            )}
+                                            <button
+                                                type="button"
+                                                disabled={busyNotificationId === notification.id}
+                                                onClick={() => void respondToConnection(notification.id, connectionId, 'reject')}
+                                                className="rounded-lg border border-outline-variant px-md py-sm text-sm text-on-surface hover:border-error hover:text-error disabled:opacity-50"
+                                            >
+                                                Reject
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={busyNotificationId === notification.id}
+                                                onClick={() => void respondToConnection(notification.id, connectionId, 'accept')}
+                                                className="rounded-lg bg-primary px-md py-sm text-sm text-on-primary disabled:opacity-50"
+                                            >
+                                                Accept
+                                            </button>
+                                        </div>
+                                    )}
+
                                 </div>
 
-                            </div>
-
-                        ))
+                                </div>
+                            );
+                        })
                     )}
 
                 </div>

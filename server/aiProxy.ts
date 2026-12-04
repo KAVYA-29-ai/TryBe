@@ -2,13 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadEnv, type Plugin } from 'vite';
 
 /**
- * TRYBE AI Proxy — Groq-first, Gemini-fallback server-side proxy.
+ * TRYBE AI Proxy — Grok-first, Groq/Gemini-fallback server-side proxy.
  *
  *   GET  /api/ai/status  → { available: boolean, provider: string }
  *   POST /api/ai         → { text }   body: { task, system, prompt, messages? }
  *
- * Groq (Llama 3.3 70B) is the primary provider for ultra-fast multi-turn chat.
- * If Groq is unavailable or fails, falls back to Google Gemini.
+ * xAI Grok is the primary provider. If Grok is unavailable or fails,
+ * the proxy falls back to Groq and then Google Gemini.
  * API keys are server-side only (no VITE_ prefix) — never bundled into the browser.
  */
 
@@ -52,7 +52,35 @@ interface ChatMessage {
   content: string;
 }
 
-// ── Groq Provider (Llama 3.3 70B — ultra-fast inference) ──────────────
+// ── xAI Grok Provider ─────────────────────────────────────────────────
+
+async function callGrok(
+  apiKey: string,
+  messages: ChatMessage[],
+  model: string,
+): Promise<string | null> {
+  const res = await fetch('https://api.x.ai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.35,
+      max_completion_tokens: 2000,
+      response_format: { type: 'json_object' },
+    }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  return data.choices?.[0]?.message?.content ?? null;
+}
+
+// ── Groq Provider (fallback) ──────────────────────────────────────────
 
 async function callGroq(
   apiKey: string,
@@ -69,8 +97,7 @@ async function callGroq(
       model,
       messages,
       temperature: 0.35,
-      max_tokens: 2000,
-      top_p: 0.9,
+      max_completion_tokens: 2000,
       response_format: { type: 'json_object' },
     }),
   });
@@ -114,13 +141,15 @@ export function trybeAiProxy(): Plugin {
   let env: Record<string, string> = {};
   const hits = new Map<string, number[]>();
 
+  const grokKey = () => env.GROK_API_KEY || process.env.GROK_API_KEY || '';
+  const grokModel = () => env.GROK_MODEL || process.env.GROK_MODEL || 'grok-4.7';
   const groqKey = () => env.GROQ_API_KEY || process.env.GROQ_API_KEY || '';
   const groqModel = () => env.GROQ_MODEL || process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
   const geminiKey = () => env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '';
   const geminiModel = () => env.GEMINI_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
-  const hasProvider = () => Boolean(groqKey() || geminiKey());
-  const activeProvider = () => groqKey() ? 'groq' : geminiKey() ? 'gemini' : 'none';
+  const hasProvider = () => Boolean(grokKey() || groqKey() || geminiKey());
+  const activeProvider = () => grokKey() ? 'grok' : groqKey() ? 'groq' : geminiKey() ? 'gemini' : 'none';
 
   const handler: Handler = (req, res, next) => {
     const path = (req.url ?? '/').split('?')[0];
@@ -160,7 +189,7 @@ export function trybeAiProxy(): Plugin {
         return send(res, 400, { error: 'bad_request' });
       }
 
-      // Build multi-turn messages array for Groq
+      // Build the provider-compatible multi-turn messages array.
       const chatMessages: ChatMessage[] = [];
       chatMessages.push({ role: 'system', content: body.system.slice(0, 10_000) });
 
@@ -186,8 +215,17 @@ export function trybeAiProxy(): Plugin {
 
       let text: string | null = null;
 
-      // Try Groq first (primary — ultra-fast)
-      if (groqKey()) {
+      // Try xAI Grok first.
+      if (grokKey()) {
+        try {
+          text = await callGrok(grokKey(), chatMessages, grokModel());
+        } catch {
+          text = null;
+        }
+      }
+
+      // Fall back to Groq if Grok failed or isn't configured.
+      if (!text && groqKey()) {
         try {
           text = await callGroq(groqKey(), chatMessages, groqModel());
         } catch {
@@ -195,7 +233,7 @@ export function trybeAiProxy(): Plugin {
         }
       }
 
-      // Fallback to Gemini if Groq failed or isn't configured
+      // Fall back to Gemini if Grok and Groq failed or aren't configured.
       if (!text && geminiKey()) {
         try {
           // For Gemini, flatten the conversation into the prompt

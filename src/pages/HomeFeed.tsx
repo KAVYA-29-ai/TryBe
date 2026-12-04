@@ -1,11 +1,26 @@
 import { useState, useEffect, useRef, type FormEvent, type ChangeEvent } from 'react';
 import { useLocation, Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import type { Post, PostCategory } from '../data/types';
+import type { Post, PostCategory, Comment } from '../data/types';
 import { NextBestActionCard } from '../components/career/NextBestActionCard';
 import { mediaService } from '../services/mediaService';
+import { postService } from '../services/postService';
 
 type PostMode = 'gossip' | 'meme' | 'question' | 'photo' | 'video' | 'general';
+
+function formatPostTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value || 'Just now';
+
+  const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000));
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
 
 export default function HomeFeed() {
   const location = useLocation();
@@ -33,6 +48,9 @@ export default function HomeFeed() {
   const [uploadSource, setUploadSource] = useState<'supabase' | 'local' | null>(null);
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
+  const [loadedComments, setLoadedComments] = useState<Record<string, Comment[]>>({});
+  const [loadingComments, setLoadingComments] = useState<Record<string, boolean>>({});
+  const [isSubmittingPost, setIsSubmittingPost] = useState(false);
 
   useEffect(() => {
     if (location.hash === '#create-post' && inputRef.current) {
@@ -111,9 +129,9 @@ export default function HomeFeed() {
     }
   };
 
-  const handleCreatePost = (e?: FormEvent) => {
+  const handleCreatePost = async (e?: FormEvent) => {
     if (e) e.preventDefault();
-    if (!newPostText.trim() && !attachedMedia) return;
+    if ((!newPostText.trim() && !attachedMedia) || isSubmittingPost) return;
 
     const isVideo =
       mediaType === 'video' ||
@@ -134,7 +152,7 @@ export default function HomeFeed() {
       authorName: userProfile.name,
       authorAvatar: userProfile.avatar,
       authorMajor: userProfile.skills[0] ? `${userProfile.skills[0]} Student` : 'CS Student',
-      createdAt: 'Just now',
+      createdAt: new Date().toISOString(),
       tag: tag,
       category: category,
       content: newPostText,
@@ -146,13 +164,19 @@ export default function HomeFeed() {
       commentsCount: 0,
     };
 
-    addHomePost(newPost);
-    setNewPostText('');
-    setAttachedMedia('');
-    setMediaType(null);
-    setIsUploadingMedia(false);
-    setUploadSource(null);
-    setPostMode('gossip');
+    setIsSubmittingPost(true);
+    try {
+      if (await addHomePost(newPost)) {
+        setNewPostText('');
+        setAttachedMedia('');
+        setMediaType(null);
+        setIsUploadingMedia(false);
+        setUploadSource(null);
+        setPostMode('gossip');
+      }
+    } finally {
+      setIsSubmittingPost(false);
+    }
   };
 
   const handleLikeToggle = (postId: string) => {
@@ -163,25 +187,55 @@ export default function HomeFeed() {
     }
   };
 
-  const handleToggleComments = (id: string) => {
-    setOpenComments(prev => ({ ...prev, [id]: !prev[id] }));
+  const handleToggleComments = async (id: string) => {
+    if (openComments[id]) {
+      setOpenComments(prev => ({ ...prev, [id]: false }));
+      return;
+    }
+
+    setOpenComments(prev => ({ ...prev, [id]: true }));
+    if (loadedComments[id] !== undefined || loadingComments[id]) return;
+
+    setLoadingComments(prev => ({ ...prev, [id]: true }));
+    try {
+      const postComments = await postService.getPostComments(id);
+      setLoadedComments(prev => ({ ...prev, [id]: postComments }));
+    } catch (error) {
+      setOpenComments(prev => ({ ...prev, [id]: false }));
+      showToast(error instanceof Error ? error.message : 'Unable to load comments.', 'error');
+    } finally {
+      setLoadingComments(prev => ({ ...prev, [id]: false }));
+    }
   };
 
-  const handleAddCommentSubmit = (postId: string) => {
+  const handleAddCommentSubmit = async (postId: string) => {
     const text = commentInputs[postId]?.trim();
     if (!text) return;
 
-    addComment(postId, {
+    const comment: Comment = {
       id: Date.now().toString(),
       postId,
-      authorId: 'current-user',
+      authorId: userProfile.username,
       authorName: userProfile.name,
       authorAvatar: userProfile.avatar,
       text,
-      createdAt: 'Just now',
-    });
+      createdAt: new Date().toISOString(),
+    };
 
-    setCommentInputs(prev => ({ ...prev, [postId]: '' }));
+    if (await addComment(postId, comment)) {
+      setCommentInputs(prev => ({ ...prev, [postId]: '' }));
+      try {
+        const postComments = await postService.getPostComments(postId);
+        setLoadedComments(prev => ({ ...prev, [postId]: postComments }));
+      } catch (error) {
+        setLoadedComments(prev => {
+          const next = { ...prev };
+          delete next[postId];
+          return next;
+        });
+        showToast(error instanceof Error ? error.message : 'Comment was saved, but comments could not be refreshed.', 'error');
+      }
+    }
   };
 
   const togglePostMode = (mode: PostMode) => {
@@ -392,7 +446,13 @@ export default function HomeFeed() {
                 <span className="hidden sm:inline">Video</span>
               </button>
             </div>
-            <button type="submit" className="bg-primary-container text-on-primary-container px-lg py-xs rounded-full font-label-md hover:bg-primary hover:text-on-primary transition-all glow-accent cursor-pointer">Post</button>
+            <button
+              type="submit"
+              disabled={isSubmittingPost || isUploadingMedia}
+              className="bg-primary-container text-on-primary-container px-lg py-xs rounded-full font-label-md hover:bg-primary hover:text-on-primary transition-all glow-accent cursor-pointer disabled:opacity-50"
+            >
+              {isSubmittingPost ? 'Posting...' : 'Post'}
+            </button>
           </div>
         </form>
 
@@ -432,7 +492,8 @@ export default function HomeFeed() {
           ) : (
             filteredPosts.map((post) => {
               const isLiked = likedPosts.has(post.id) || post.liked;
-              const postComments = comments[post.id] || [];
+              const postComments = loadedComments[post.id] ?? comments[post.id] ?? [];
+              const displayedCommentCount = loadedComments[post.id]?.length ?? Math.max(post.commentsCount, postComments.length);
               const isCommentsOpen = !!openComments[post.id];
 
               const hasVideo = Boolean(
@@ -452,7 +513,7 @@ export default function HomeFeed() {
                       <img className="w-10 h-10 rounded-full object-cover border border-outline-variant shrink-0" src={post.authorAvatar} alt={post.authorName} />
                       <div>
                         <h3 className="font-label-md text-on-surface">{post.authorName}</h3>
-                        <p className="font-label-sm text-on-surface-variant">{post.authorMajor || 'GLA Student'} • {post.createdAt}</p>
+                        <p className="font-label-sm text-on-surface-variant">{post.authorMajor || 'GLA Student'} • {formatPostTime(post.createdAt)}</p>
                       </div>
                     </div>
                     {post.badgeStyle ? (
@@ -503,7 +564,7 @@ export default function HomeFeed() {
                       className="flex items-center gap-xs hover:text-primary transition-colors group cursor-pointer"
                     >
                       <span className="material-symbols-outlined group-hover:scale-110 transition-transform">chat_bubble</span>
-                      {post.commentsCount + postComments.length}
+                      {displayedCommentCount}
                     </button>
                     <button 
                       onClick={() => {
@@ -519,13 +580,17 @@ export default function HomeFeed() {
                   {/* Comments Section */}
                   {isCommentsOpen && (
                     <div className="border-t border-outline-variant/30 pt-md mt-sm flex flex-col gap-sm">
+                      {loadingComments[post.id] && <p className="font-body-sm text-on-surface-variant">Loading comments...</p>}
+                      {!loadingComments[post.id] && postComments.length === 0 && (
+                        <p className="font-body-sm text-on-surface-variant">No comments yet.</p>
+                      )}
                       {postComments.map((comment) => (
                         <div key={comment.id} className="flex gap-sm items-start bg-surface-container-low/50 p-sm rounded-lg border border-outline-variant/20">
                           <img className="w-8 h-8 rounded-full object-cover border border-outline-variant shrink-0" src={comment.authorAvatar} alt={comment.authorName} />
                           <div className="flex-1">
                             <div className="flex justify-between items-center mb-xs">
                               <span className="font-label-sm text-on-surface font-semibold">{comment.authorName}</span>
-                              <span className="text-[10px] text-on-surface-variant">{comment.createdAt}</span>
+                              <span className="text-[10px] text-on-surface-variant">{formatPostTime(comment.createdAt)}</span>
                             </div>
                             <p className="text-body-sm text-on-surface-variant leading-relaxed">{comment.text}</p>
                           </div>

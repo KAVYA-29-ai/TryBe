@@ -31,7 +31,7 @@ export default function MentorDashboard() {
   const base = useMemo(() => buildMentorInsights(snap), [snap]);
   const { outcome, loading, retry } = useAiOutcome({
     enabled: true,
-    signature: signatureOf('mentor', record.id, snap.analysis?.readiness, snap.progress.overall, snap.student.sessions.length, base.concerns),
+    signature: signatureOf('mentor', snap),
     fallback: base,
     fetcher: fresh => generateMentorInsights(snap, { fresh }),
   });

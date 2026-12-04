@@ -1,394 +1,365 @@
-import { useMemo, useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { supabase } from '../lib/supabase';
-
-type Message = {
-    id: string;
-    sender: 'me' | 'them';
-    text: string;
-    time: string;
-};
+import { chatService, type ConversationRow, type MessageRow } from '../services/chatService';
 
 type ChatUser = {
-    id: string;
-    name: string;
-    username: string;
-    role: string;
-    image: string;
-    online: boolean;
+  id: string;
+  name: string;
+  username: string;
+  role: string;
+  image: string | null;
 };
 
-const INITIAL_CONVERSATIONS: { personId: string; lastMessage: string; unread: number }[] = [];
+type ConversationWithMembers = ConversationRow & {
+  all_members: {
+    user_id: string;
+    profile: {
+      id: string;
+      username: string;
+      display_name: string;
+      avatar_url: string | null;
+    } | null;
+  }[];
+};
 
-const INITIAL_MESSAGES: Record<string, Message[]> = {};
+function formatTime(value: string) {
+  return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function Avatar({ user, size = 'w-12 h-12' }: { user: ChatUser; size?: string }) {
+  if (user.image) {
+    return <img src={user.image} alt={user.name} className={`${size} rounded-full object-cover border border-outline-variant`} />;
+  }
+  return (
+    <div className={`${size} rounded-full bg-primary-container text-on-primary-container border border-outline-variant flex items-center justify-center font-label-md`}>
+      {user.name.trim().charAt(0).toUpperCase()}
+    </div>
+  );
+}
 
 export default function Messages() {
-    const { userProfile } = useApp();
+  const { userProfile } = useApp();
+  const [searchParams] = useSearchParams();
+  const requestedUserId = searchParams.get('userId') || '';
+  const [chatUsers, setChatUsers] = useState<ChatUser[]>([]);
+  const [conversations, setConversations] = useState<Record<string, ConversationRow>>({});
+  const [selectedId, setSelectedId] = useState('');
+  const [conversationId, setConversationId] = useState('');
+  const [currentMessages, setCurrentMessages] = useState<MessageRow[]>([]);
+  const [search, setSearch] = useState('');
+  const [messageText, setMessageText] = useState('');
+  const [isLoadingUsers, setIsLoadingUsers] = useState(true);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [error, setError] = useState('');
 
-    // Load real users from Supabase; fall back to empty list when no Supabase connection
-    const [chatUsers, setChatUsers] = useState<ChatUser[]>([]);
+  useEffect(() => {
+    if (requestedUserId) setSelectedId(requestedUserId);
+  }, [requestedUserId]);
 
-    useEffect(() => {
-        supabase
+  useEffect(() => {
+    let active = true;
+
+    const loadPeople = async () => {
+      try {
+        const { data: { user }, error: userError } = await supabase.auth.getUser();
+        if (userError) throw userError;
+        if (!user) throw new Error('Please log in to view messages.');
+
+        const [profilesResult, conversationsResult] = await Promise.all([
+          supabase
             .from('profiles')
             .select('id, display_name, username, bio, avatar_url')
-            .neq('username', userProfile.username || '__none__')
-            .limit(30)
-            .then(({ data }) => {
-                if (data && data.length > 0) {
-                    setChatUsers(data.map(p => ({
-                        id: p.id as string,
-                        name: (p.display_name as string) || (p.username as string) || 'Student',
-                        username: (p.username as string) || '',
-                        role: (p.bio as string) || 'Student at TRYBE',
-                        image: (p.avatar_url as string) || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=256',
-                        online: false,
-                    })));
-                }
-            }, () => { /* Supabase offline — stay empty */ });
-    }, [userProfile.username]);
+            .neq('id', user.id)
+            .order('display_name')
+            .limit(100),
+          chatService.getConversations(),
+        ]);
+        if (profilesResult.error) throw profilesResult.error;
 
-    const people = chatUsers;
+        const conversationMap: Record<string, ConversationRow> = {};
+        for (const conversation of (conversationsResult || []) as ConversationWithMembers[]) {
+          if (conversation.type !== 'direct') continue;
+          const otherMember = conversation.all_members?.find(member => member.user_id !== user.id);
+          if (otherMember) conversationMap[otherMember.user_id] = conversation;
+        }
 
-    const [selectedId, setSelectedId] = useState('');
-
-    const [search, setSearch] = useState('');
-    const [messageText, setMessageText] = useState('');
-
-    const [messages, setMessages] =
-        useState<Record<string, Message[]>>(INITIAL_MESSAGES);
-
-    const selectedPerson = people.find(
-        (person) => person.id === selectedId
-    );
-
-    const conversations = useMemo(() => {
-        return people.filter((person) => {
-            const query = search.toLowerCase();
-
-            return (
-                person.name.toLowerCase().includes(query) ||
-                person.role.toLowerCase().includes(query)
-            );
-        });
-    }, [people, search]);
-
-    const currentMessages = messages[selectedId] ?? [];
-
-    const sendMessage = () => {
-        const text = messageText.trim();
-
-        if (!text || !selectedId) return;
-
-        const newMessage: Message = {
-            id: `${Date.now()}`,
-            sender: 'me',
-            text,
-            time: new Date().toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-            }),
-        };
-
-        setMessages((prev) => ({
-            ...prev,
-            [selectedId]: [
-                ...(prev[selectedId] ?? []),
-                newMessage,
-            ],
-        }));
-
-        setMessageText('');
+        if (!active) return;
+        setConversations(conversationMap);
+        setChatUsers((profilesResult.data || []).map(profile => ({
+          id: profile.id,
+          name: profile.display_name || profile.username,
+          username: profile.username,
+          role: profile.bio || 'Student',
+          image: profile.avatar_url,
+        })));
+        setError('');
+      } catch (loadError) {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load people.');
+      } finally {
+        if (active) setIsLoadingUsers(false);
+      }
     };
 
-    return (
-        <div className="flex-1 min-h-screen bg-background text-on-background">
+    void loadPeople();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-            {/* Header */}
-            <div className="border-b border-outline-variant bg-surface/70 backdrop-blur-xl">
-                <div className="max-w-[1200px] mx-auto px-margin-mobile md:px-margin-desktop py-lg">
+  useEffect(() => {
+    let active = true;
+    let channel: ReturnType<typeof chatService.subscribeToConversation> | undefined;
+    setConversationId('');
+    setCurrentMessages([]);
+    setError('');
 
-                    <div className="flex items-center gap-md">
+    if (!selectedId) {
+      setIsLoadingMessages(false);
+      return () => {
+        active = false;
+      };
+    }
 
-                        <Link
-                            to="/home"
-                            className="w-10 h-10 rounded-full border border-outline-variant flex items-center justify-center hover:bg-surface-container-high transition-colors"
-                        >
-                            <span className="material-symbols-outlined">
-                                arrow_back
-                            </span>
-                        </Link>
+    setIsLoadingMessages(true);
+    const loadMessages = async () => {
+      try {
+        let conversation = conversations[selectedId];
+        if (!conversation) {
+          const { data: { user }, error: userError } = await supabase.auth.getUser();
+          if (userError) throw userError;
+          if (!user) throw new Error('Please log in to view messages.');
 
-                        <div>
-                            <h1 className="font-headline-lg text-on-surface">
-                                Messages
-                            </h1>
+          const available = (await chatService.getConversations()) as ConversationWithMembers[];
+          conversation = available.find(item =>
+            item.type === 'direct' &&
+            item.all_members?.some(member => member.user_id === selectedId) &&
+            item.all_members?.some(member => member.user_id === user.id)
+          );
+          if (conversation && active) {
+            setConversations(previous => ({ ...previous, [selectedId]: conversation }));
+          }
+        }
 
-                            <p className="font-body-sm text-on-surface-variant">
-                                Connect and chat with people from your campus.
-                            </p>
-                        </div>
+        if (!conversation) return;
+        setConversationId(conversation.id);
+        channel = chatService.subscribeToConversation(conversation.id, message => {
+          if (!active) return;
+          setCurrentMessages(previous =>
+            previous.some(existing => existing.id === message.id)
+              ? previous
+              : [...previous, message]
+          );
+        });
+        const messages = await chatService.getMessages(conversation.id);
+        if (active) setCurrentMessages(messages);
+      } catch (loadError) {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load messages.');
+      } finally {
+        if (active) setIsLoadingMessages(false);
+      }
+    };
 
-                    </div>
+    void loadMessages();
+    return () => {
+      active = false;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [selectedId, conversations]);
 
-                </div>
+  const people = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return chatUsers
+      .filter(person => !query || `${person.name} ${person.username} ${person.role}`.toLowerCase().includes(query))
+      .sort((a, b) => Number(Boolean(conversations[b.id])) - Number(Boolean(conversations[a.id])));
+  }, [chatUsers, search, conversations]);
+
+  const selectedPerson = chatUsers.find(person => person.id === selectedId);
+
+  const sendMessage = async () => {
+    const text = messageText.trim();
+    if (!text || !selectedPerson || isSending) return;
+
+    setIsSending(true);
+    setError('');
+    try {
+      let activeConversationId = conversationId;
+      if (!activeConversationId) {
+        activeConversationId = await chatService.getOrCreateDirectConversation(selectedPerson.id);
+        setConversationId(activeConversationId);
+        setConversations(previous => ({
+          ...previous,
+          [selectedPerson.id]: {
+            id: activeConversationId,
+            type: 'direct',
+            title: null,
+            image_url: null,
+            created_by: userProfile.id || '',
+            last_message_at: new Date().toISOString(),
+            last_message_preview: text,
+            is_archived: false,
+            metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        }));
+      }
+      await chatService.sendMessage(activeConversationId, text);
+      const messages = await chatService.getMessages(activeConversationId);
+      setCurrentMessages(messages);
+      setConversations(previous => ({
+        ...previous,
+        [selectedPerson.id]: {
+          ...previous[selectedPerson.id],
+          last_message_preview: text,
+          last_message_at: new Date().toISOString(),
+        },
+      }));
+      setMessageText('');
+    } catch (sendError) {
+      setError(sendError instanceof Error ? sendError.message : 'Unable to send message.');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 min-h-screen bg-background text-on-background">
+      <div className="border-b border-outline-variant bg-surface/70 backdrop-blur-xl">
+        <div className="max-w-[1200px] mx-auto px-margin-mobile md:px-margin-desktop py-lg">
+          <div className="flex items-center gap-md">
+            <Link to="/home" className="w-10 h-10 rounded-full border border-outline-variant flex items-center justify-center hover:bg-surface-container-high transition-colors">
+              <span className="material-symbols-outlined">arrow_back</span>
+            </Link>
+            <div>
+              <h1 className="font-headline-lg text-on-surface">Messages</h1>
+              <p className="font-body-sm text-on-surface-variant">Connect and chat with people from your campus.</p>
             </div>
-
-
-            {/* Chat Area */}
-            <div className="max-w-[1200px] mx-auto px-margin-mobile md:px-margin-desktop py-lg">
-
-                <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] h-[calc(100vh-150px)] min-h-[520px] border border-outline-variant rounded-2xl overflow-hidden bg-surface">
-
-                    {/* =================================================
-              CONVERSATION LIST
-          ================================================= */}
-                    <aside className="border-r border-outline-variant flex flex-col">
-
-                        <div className="p-md border-b border-outline-variant">
-
-                            <div className="relative">
-
-                                <span className="material-symbols-outlined absolute left-md top-1/2 -translate-y-1/2 text-on-surface-variant text-[20px]">
-                                    search
-                                </span>
-
-                                <input
-                                    value={search}
-                                    onChange={(e) => setSearch(e.target.value)}
-                                    placeholder="Search messages..."
-                                    className="w-full bg-surface-container-low border border-outline-variant rounded-xl pl-12 pr-md py-sm text-on-surface focus:outline-none focus:border-primary"
-                                />
-
-                            </div>
-
-                        </div>
-
-
-                        <div className="flex-1 overflow-y-auto">
-
-                            {conversations.length === 0 ? (
-                                <div className="p-lg text-center text-on-surface-variant">
-                                    <span className="material-symbols-outlined text-4xl mb-sm block opacity-40">group</span>
-                                    <p className="text-sm">No contacts yet.<br/>Connect with people in <strong>Discover</strong> to start chatting.</p>
-                                </div>
-                            ) : conversations.map((person) => {
-
-                                const unread = 0;
-
-                                const isSelected =
-                                    selectedId === person.id;
-
-                                return (
-                                    <button
-                                        key={person.id}
-                                        onClick={() => setSelectedId(person.id)}
-                                        className={`w-full text-left p-md flex items-center gap-sm border-b border-outline-variant/50 transition-colors ${isSelected
-                                                ? 'bg-primary-container/15'
-                                                : 'hover:bg-surface-container-high/60'
-                                            }`}
-                                    >
-
-                                        <div className="relative shrink-0">
-
-                                            <img
-                                                src={person.image}
-                                                alt={person.name}
-                                                className="w-12 h-12 rounded-full object-cover border border-outline-variant"
-                                            />
-
-                                            {person.online && (
-                                                <span className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 rounded-full border-2 border-surface" />
-                                            )}
-
-                                        </div>
-
-
-                                        <div className="min-w-0 flex-1">
-
-                                            <div className="flex items-center justify-between gap-sm">
-
-                                                <h3 className="font-label-md text-on-surface truncate">
-                                                    {person.name}
-                                                </h3>
-
-                                                {unread > 0 && (
-                                                    <span className="min-w-5 h-5 px-1 rounded-full bg-primary text-on-primary text-[10px] flex items-center justify-center font-bold">
-                                                        {unread}
-                                                    </span>
-                                                )}
-
-                                            </div>
-
-                                            <p className="text-[12px] text-on-surface-variant truncate mt-xs">
-                                                {messages[person.id]?.at(-1)?.text ?? 'Start a conversation'}
-                                            </p>
-
-                                        </div>
-
-                                    </button>
-                                );
-                            })}
-
-                        </div>
-
-                    </aside>
-
-
-                    {/* =================================================
-              CHAT
-          ================================================= */}
-                    <section className="hidden md:flex flex-col min-w-0">
-
-                        {selectedPerson ? (
-                            <>
-
-                                {/* Chat Header */}
-                                <div className="p-md border-b border-outline-variant flex items-center gap-md">
-
-                                    <img
-                                        src={selectedPerson.image}
-                                        alt={selectedPerson.name}
-                                        className="w-11 h-11 rounded-full object-cover border border-outline-variant"
-                                    />
-
-                                    <div className="flex-1">
-
-                                        <h2 className="font-label-lg text-on-surface">
-                                            {selectedPerson.name}
-                                        </h2>
-
-                                        <p className="text-xs text-on-surface-variant">
-                                            {selectedPerson.online
-                                                ? 'Online now'
-                                                : selectedPerson.role}
-                                        </p>
-
-                                    </div>
-
-                                    <Link
-                                        to={`/profile`}
-                                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-surface-container-high"
-                                    >
-                                        <span className="material-symbols-outlined">
-                                            person
-                                        </span>
-                                    </Link>
-
-                                </div>
-
-
-                                {/* Messages */}
-                                <div className="flex-1 overflow-y-auto p-lg space-y-md">
-
-                                    {currentMessages.length === 0 ? (
-                                        <div className="h-full flex flex-col items-center justify-center text-center">
-
-                                            <div className="w-16 h-16 rounded-full bg-primary-container/20 flex items-center justify-center mb-md">
-
-                                                <span className="material-symbols-outlined text-primary text-3xl">
-                                                    chat
-                                                </span>
-
-                                            </div>
-
-                                            <h3 className="font-headline-md text-on-surface">
-                                                Start a conversation
-                                            </h3>
-
-                                            <p className="text-sm text-on-surface-variant mt-xs">
-                                                Say hello to {selectedPerson.name}.
-                                            </p>
-
-                                        </div>
-                                    ) : (
-                                        currentMessages.map((message) => (
-
-                                            <div
-                                                key={message.id}
-                                                className={`flex ${message.sender === 'me'
-                                                        ? 'justify-end'
-                                                        : 'justify-start'
-                                                    }`}
-                                            >
-
-                                                <div
-                                                    className={`max-w-[70%] rounded-2xl px-md py-sm ${message.sender === 'me'
-                                                            ? 'bg-primary text-on-primary rounded-br-sm'
-                                                            : 'bg-surface-container-high text-on-surface rounded-bl-sm'
-                                                        }`}
-                                                >
-
-                                                    <p className="text-sm leading-relaxed">
-                                                        {message.text}
-                                                    </p>
-
-                                                    <p
-                                                        className={`text-[10px] mt-xs ${message.sender === 'me'
-                                                                ? 'text-on-primary/70'
-                                                                : 'text-on-surface-variant'
-                                                            }`}
-                                                    >
-                                                        {message.time}
-                                                    </p>
-
-                                                </div>
-
-                                            </div>
-
-                                        ))
-                                    )}
-
-                                </div>
-
-
-                                {/* Composer */}
-                                <div className="p-md border-t border-outline-variant">
-
-                                    <div className="flex items-center gap-sm bg-surface-container-low border border-outline-variant rounded-2xl p-xs">
-
-                                        <input
-                                            value={messageText}
-                                            onChange={(e) =>
-                                                setMessageText(e.target.value)
-                                            }
-                                            onKeyDown={(e) => {
-                                                if (e.key === 'Enter') {
-                                                    sendMessage();
-                                                }
-                                            }}
-                                            placeholder={`Message ${selectedPerson.name}...`}
-                                            className="flex-1 bg-transparent px-md py-sm outline-none text-on-surface"
-                                        />
-
-                                        <button
-                                            onClick={sendMessage}
-                                            disabled={!messageText.trim()}
-                                            className="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center disabled:opacity-40 transition-opacity"
-                                        >
-                                            <span className="material-symbols-outlined">
-                                                send
-                                            </span>
-                                        </button>
-
-                                    </div>
-
-                                </div>
-
-                            </>
-                        ) : (
-                            <div className="flex-1 flex items-center justify-center text-on-surface-variant">
-                                Select a conversation
-                            </div>
-                        )}
-
-                    </section>
-
-                </div>
-
-            </div>
-
+          </div>
         </div>
-    );
+      </div>
+
+      <div className="max-w-[1200px] mx-auto px-margin-mobile md:px-margin-desktop py-lg">
+        <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] h-[calc(100vh-150px)] min-h-[520px] border border-outline-variant rounded-2xl overflow-hidden bg-surface">
+          <aside className="border-r border-outline-variant flex flex-col">
+            <div className="p-md border-b border-outline-variant">
+              <div className="relative">
+                <span className="material-symbols-outlined absolute left-md top-1/2 -translate-y-1/2 text-on-surface-variant text-[20px]">search</span>
+                <input
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="Search people..."
+                  className="w-full bg-surface-container-low border border-outline-variant rounded-xl pl-12 pr-md py-sm text-on-surface focus:outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              {isLoadingUsers ? (
+                <p className="p-lg text-center text-on-surface-variant">Loading people...</p>
+              ) : people.length === 0 ? (
+                <div className="p-lg text-center text-on-surface-variant">
+                  <span className="material-symbols-outlined text-4xl mb-sm block opacity-40">group</span>
+                  <p className="text-sm">{error || 'No other users have registered yet.'}</p>
+                </div>
+              ) : people.map(person => (
+                <button
+                  key={person.id}
+                  onClick={() => setSelectedId(person.id)}
+                  className={`w-full text-left p-md flex items-center gap-sm border-b border-outline-variant/50 transition-colors ${
+                    selectedId === person.id ? 'bg-primary-container/15' : 'hover:bg-surface-container-high/60'
+                  }`}
+                >
+                  <Avatar user={person} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-sm">
+                      <h3 className="font-label-md text-on-surface truncate">{person.name}</h3>
+                    </div>
+                    <p className="text-[12px] text-on-surface-variant truncate mt-xs">
+                      {conversations[person.id]?.last_message_preview || person.role}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          <section className="hidden md:flex flex-col min-w-0">
+            {selectedPerson ? (
+              <>
+                <div className="p-md border-b border-outline-variant flex items-center gap-md">
+                  <Avatar user={selectedPerson} size="w-11 h-11" />
+                  <div className="flex-1">
+                    <h2 className="font-label-lg text-on-surface">{selectedPerson.name}</h2>
+                    <p className="text-xs text-on-surface-variant">{selectedPerson.role}</p>
+                  </div>
+                  <Link to={`/profile`} className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-surface-container-high">
+                    <span className="material-symbols-outlined">person</span>
+                  </Link>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-lg space-y-md">
+                  {error && <p className="text-center text-error text-sm">{error}</p>}
+                  {isLoadingMessages ? (
+                    <p className="text-center text-on-surface-variant">Loading messages...</p>
+                  ) : currentMessages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center">
+                      <div className="w-16 h-16 rounded-full bg-primary-container/20 flex items-center justify-center mb-md">
+                        <span className="material-symbols-outlined text-primary text-3xl">chat</span>
+                      </div>
+                      <h3 className="font-headline-md text-on-surface">Start a conversation</h3>
+                      <p className="text-sm text-on-surface-variant mt-xs">Say hello to {selectedPerson.name}.</p>
+                    </div>
+                  ) : currentMessages.map(message => (
+                    <div key={message.id} className={`flex ${message.sender_id === userProfile.id ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[70%] rounded-2xl px-md py-sm ${
+                        message.sender_id === userProfile.id
+                          ? 'bg-primary text-on-primary rounded-br-sm'
+                          : 'bg-surface-container-high text-on-surface rounded-bl-sm'
+                      }`}>
+                        <p className="text-sm leading-relaxed">{message.content}</p>
+                        <p className={`text-[10px] mt-xs ${
+                          message.sender_id === userProfile.id ? 'text-on-primary/70' : 'text-on-surface-variant'
+                        }`}>{formatTime(message.created_at)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-md border-t border-outline-variant">
+                  <div className="flex items-center gap-sm bg-surface-container-low border border-outline-variant rounded-2xl p-xs">
+                    <input
+                      value={messageText}
+                      onChange={event => setMessageText(event.target.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' && !event.shiftKey) {
+                          event.preventDefault();
+                          void sendMessage();
+                        }
+                      }}
+                      placeholder={`Message ${selectedPerson.name}...`}
+                      className="flex-1 bg-transparent px-md py-sm outline-none text-on-surface"
+                    />
+                    <button
+                      onClick={() => void sendMessage()}
+                      disabled={!messageText.trim() || isSending}
+                      className="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center disabled:opacity-40 transition-opacity"
+                    >
+                      <span className="material-symbols-outlined">send</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 flex items-center justify-center text-on-surface-variant">
+                Select a person to start messaging.
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -100,12 +100,25 @@ export const profileService = {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) throw new Error('Not authenticated');
 
-    const ext = file.name.split('.').pop() || 'webp';
-    const filePath = `${user.user.id}/avatar_${Date.now()}.${ext}`;
+    const allowedTypes: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+    };
+    const extension = allowedTypes[file.type];
+    if (!extension) throw new Error('Choose a JPG, PNG, WebP, or GIF image.');
+    if (file.size > 5 * 1024 * 1024) throw new Error('Profile images must be 5 MB or smaller.');
+
+    const filePath = `${user.user.id}/avatar_${crypto.randomUUID()}.${extension}`;
 
     const { error: uploadError } = await supabase.storage
       .from('avatars')
-      .upload(filePath, file, { upsert: true });
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        contentType: file.type,
+        upsert: false,
+      });
 
     if (uploadError) throw uploadError;
 
@@ -113,8 +126,17 @@ export const profileService = {
       .from('avatars')
       .getPublicUrl(filePath);
 
-    // Save avatar_url to profile
-    await this.updateProfile({ avatar_url: publicUrl });
+    try {
+      await this.updateProfile({ avatar_url: publicUrl });
+    } catch (error) {
+      const { error: cleanupError } = await supabase.storage.from('avatars').remove([filePath]);
+      if (cleanupError) {
+        const message = error instanceof Error ? error.message : 'Unable to save the profile image.';
+        throw new Error(`${message} Uploaded image cleanup failed: ${cleanupError.message}`);
+      }
+      throw error;
+    }
+
     return publicUrl;
   },
 };

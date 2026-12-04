@@ -1,14 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useNavigate } from 'react-router-dom';
-import { PEOPLE } from '../data/people';
-import { CLUBS } from '../data/clubs';
-import { EVENTS } from '../data/events';
-import { COLLEGES } from '../data/colleges';
+import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { supabase } from '../lib/supabase';
-import type { ConnectionStatus } from '../data/types';
-import type { Person } from '../data/types';
+import type { Club, College, ConnectionStatus, Event, Person } from '../data/types';
+import { clubService, mapClubRow } from '../services/clubService';
+import { collegeService } from '../services/collegeService';
+import { eventService } from '../services/eventService';
 
 type Tab = 'All' | 'People' | 'Clubs' | 'Events' | 'Colleges';
 const TABS: Tab[] = ['All', 'People', 'Clubs', 'Events', 'Colleges'];
@@ -28,19 +26,6 @@ function uniqueSorted(values: string[]): string[] {
   return [...new Set(values.map(v => v.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
-// Build filter options from the actual data so the dropdowns never drift
-// away from the interests, skills, locations, and colleges present in TRYBE.
-const INTEREST_OPTIONS = uniqueSorted(PEOPLE.flatMap(p => p.interests));
-const SKILL_OPTIONS = uniqueSorted([
-  ...PEOPLE.flatMap(p => p.skills),
-  ...CLUBS.flatMap(c => c.tags),
-]);
-const LOCATION_OPTIONS = uniqueSorted([
-  ...PEOPLE.map(p => p.location),
-  ...COLLEGES.map(c => c.city),
-]);
-const COLLEGE_OPTIONS = COLLEGES.map(c => c.name);
-
 function matchesQuery(fields: string[], query: string): boolean {
   if (!query.trim()) return true;
   const q = normalize(query);
@@ -53,12 +38,8 @@ function matchesAny(values: string[], filter: string): boolean {
   return values.some(value => normalize(value).includes(f));
 }
 
-function getCollege(collegeId: string) {
-  return COLLEGES.find(c => c.id === collegeId);
-}
-
-function getEventClub(event: (typeof EVENTS)[number]) {
-  return event.clubId ? CLUBS.find(c => c.id === event.clubId) : undefined;
+function getEventClub(event: Event, clubs: Club[]) {
+  return event.clubId ? clubs.find(c => c.id === event.clubId) : undefined;
 }
 
 // ── Connection Button ──────────────────────────────────────────
@@ -81,7 +62,7 @@ function ConnectionButton({ personId }: { personId: string }) {
   if (status === 'connected') {
     return (
       <button
-        onClick={handleClick}
+        disabled
         className="w-full bg-surface-container-high border border-outline-variant text-on-surface font-label-md text-label-md py-sm rounded-lg hover:bg-error-container/30 hover:text-error hover:border-error/30 transition-colors text-center block mt-auto shadow-sm cursor-pointer"
       >
         Connected ✓
@@ -100,6 +81,18 @@ function ConnectionButton({ personId }: { personId: string }) {
     );
   }
 
+  if (status === 'incoming') {
+    return (
+      <Link
+        to="/notifications"
+        onClick={event => event.stopPropagation()}
+        className="w-full bg-primary-container/20 border border-primary/40 text-primary font-label-md text-label-md py-sm rounded-lg text-center block mt-auto shadow-sm"
+      >
+        Respond to request
+      </Link>
+    );
+  }
+
   return (
     <button
       onClick={handleClick}
@@ -112,7 +105,7 @@ function ConnectionButton({ personId }: { personId: string }) {
 
 // ── Sub-views ──────────────────────────────────────────────────
 
-function PeopleView({ people }: { people: typeof PEOPLE }) {
+function PeopleView({ people }: { people: Person[] }) {
   if (people.length === 0) {
     return (
       <div className="text-center py-16 text-on-surface-variant">
@@ -167,7 +160,7 @@ function PeopleView({ people }: { people: typeof PEOPLE }) {
   );
 }
 
-function ClubsView({ clubs }: { clubs: typeof CLUBS }) {
+function ClubsView({ clubs }: { clubs: Club[] }) {
   const navigate = useNavigate();
   const { joinedClubs, joinClub, leaveClub, getClubMemberCount } = useApp();
 
@@ -232,7 +225,7 @@ function ClubsView({ clubs }: { clubs: typeof CLUBS }) {
   );
 }
 
-function EventsView({ events }: { events: typeof EVENTS }) {
+function EventsView({ events }: { events: Event[] }) {
   const { rsvpdEvents, interestedEvents, rsvpEvent, cancelRsvp, markInterested, removeInterested } = useApp();
 
   if (events.length === 0) {
@@ -326,7 +319,7 @@ function EventsView({ events }: { events: typeof EVENTS }) {
   );
 }
 
-function CollegesView({ colleges }: { colleges: typeof COLLEGES }) {
+function CollegesView({ colleges }: { colleges: College[] }) {
   const navigate = useNavigate();
 
   if (colleges.length === 0) {
@@ -386,6 +379,7 @@ function CollegesView({ colleges }: { colleges: typeof COLLEGES }) {
 // ── Main Component ─────────────────────────────────────────────
 
 export default function Discover() {
+  const { userProfile } = useApp();
   const [activeTab, setActiveTab] = useState<Tab>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -403,38 +397,85 @@ export default function Discover() {
     setOpenDropdown(null);
   };
 
-  // Fetch real users from Supabase and merge with static PEOPLE seed data
+  const [clubs, setClubs] = useState<Club[]>([]);
+  const [colleges, setColleges] = useState<College[]>([]);
+  const [events, setEvents] = useState<Event[]>([]);
   const [realUsers, setRealUsers] = useState<Person[]>([]);
+  const [discoverError, setDiscoverError] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
   useEffect(() => {
-    supabase
-      .from('profiles')
-      .select('id, display_name, username, bio, avatar_url')
-      .limit(50)
-      .then(({ data }) => {
-        if (data && data.length > 0) {
-          const mapped: Person[] = data.map(p => ({
-            id: p.id as string,
-            name: (p.display_name as string) || (p.username as string) || 'Student',
-            role: (p.bio as string) || 'Student',
-            college: 'GLA University',
-            collegeId: 'gla-university',
-            image: (p.avatar_url as string) || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=256',
+    let active = true;
+    const loadDiscoverData = async () => {
+      try {
+        const [
+          { data: { user }, error: userError },
+          clubRows,
+          collegeRows,
+          eventRows,
+        ] = await Promise.all([
+          supabase.auth.getUser(),
+          clubService.getClubs(),
+          collegeService.getColleges(userProfile.collegeId),
+          eventService.getUpcomingEvents(),
+        ]);
+        if (userError) throw userError;
+        if (!user) throw new Error('Please log in to discover people.');
+
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('id, display_name, username, bio, avatar_url, education:user_education(college_id, college_name, college:colleges(name, location_city, location_state))')
+          .neq('id', user.id)
+          .limit(50);
+        if (error) throw error;
+
+        if (!active) return;
+        setRealUsers((data || []).map(profile => {
+          const education = profile.education?.[0];
+          const collegeRelation = education?.college;
+          const college = Array.isArray(collegeRelation) ? collegeRelation[0] : collegeRelation;
+          return {
+            id: profile.id,
+            name: profile.display_name || profile.username,
+            role: profile.bio || 'Student',
+            college: college?.name || education?.college_name || '',
+            collegeId: education?.college_id || '',
+            image: profile.avatar_url || '/logo.png',
             skills: [],
             interests: [],
-            location: '',
+            location: [college?.location_city, college?.location_state].filter(Boolean).join(', '),
             online: false,
-          }));
-          setRealUsers(mapped);
-        }
-      }, () => { /* Supabase offline — use static PEOPLE */ });
-  }, []);
+          };
+        }));
+        setClubs(clubRows.map(mapClubRow));
+        setColleges(collegeRows);
+        setEvents(eventRows);
+        setDiscoverError('');
+      } catch (error) {
+        if (active) setDiscoverError(error instanceof Error ? error.message : 'Unable to load discover data.');
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
 
-  // Merge: real users first, then static seed people (deduped by id)
-  const allPeople = useMemo(() => {
-    const realIds = new Set(realUsers.map(u => u.id));
-    const staticFallback = PEOPLE.filter(p => !realIds.has(p.id));
-    return [...realUsers, ...staticFallback];
-  }, [realUsers]);
+    void loadDiscoverData();
+    return () => {
+      active = false;
+    };
+  }, [userProfile.collegeId]);
+
+  const allPeople = realUsers;
+  const INTEREST_OPTIONS = uniqueSorted([
+    ...allPeople.flatMap(person => person.interests),
+    ...clubs.flatMap(club => club.tags),
+  ]);
+  const SKILL_OPTIONS = uniqueSorted([
+    ...allPeople.flatMap(person => person.skills),
+    ...clubs.flatMap(club => club.tags),
+  ]);
+  const LOCATION_OPTIONS = uniqueSorted([
+    ...allPeople.map(person => person.location),
+    ...colleges.map(college => college.city),
+  ]);
 
   const filteredPeople = useMemo(() => {
     return allPeople.filter(person => {
@@ -461,7 +502,7 @@ export default function Discover() {
   }, [searchQuery, filters, allPeople]);
 
   const filteredClubs = useMemo(() => {
-    return CLUBS.filter(club => {
+    return clubs.filter(club => {
       const queryMatches = matchesQuery(
         [club.title, club.description, club.category, club.college, ...club.tags],
         searchQuery
@@ -475,17 +516,17 @@ export default function Discover() {
         // Clubs do not have a dedicated location field, so resolve their
         // college -> city instead of trying to match the club title.
         matchesAny(
-          [getCollege(club.collegeId)?.city ?? '', getCollege(club.collegeId)?.location ?? ''],
+          [colleges.find(college => college.id === club.collegeId)?.city ?? '', colleges.find(college => college.id === club.collegeId)?.location ?? '', club.college],
           filters.location
         )
       );
     });
-  }, [searchQuery, filters, allPeople]);
+  }, [searchQuery, filters, clubs, colleges]);
 
   const filteredEvents = useMemo(() => {
-    return EVENTS.filter(event => {
-      const college = getCollege(event.collegeId);
-      const club = getEventClub(event);
+    return events.filter(event => {
+      const college = colleges.find(item => item.id === event.collegeId);
+      const club = getEventClub(event, clubs);
       const searchable = [
         event.title,
         event.description,
@@ -512,18 +553,18 @@ export default function Discover() {
         )
       );
     });
-  }, [searchQuery, filters, allPeople]);
+  }, [searchQuery, filters, clubs, colleges, events]);
 
   const filteredColleges = useMemo(() => {
-    return COLLEGES.filter(college => {
+    return colleges.filter(college => {
       const queryMatches = matchesQuery(
         [college.name, college.location, college.city, college.state],
         searchQuery
       );
 
-      const relatedPeople = PEOPLE.filter(p => p.collegeId === college.id);
-      const relatedClubs = CLUBS.filter(c => c.collegeId === college.id);
-      const relatedEvents = EVENTS.filter(e => e.collegeId === college.id);
+      const relatedPeople = allPeople.filter(p => p.collegeId === college.id);
+      const relatedClubs = clubs.filter(c => c.collegeId === college.id || c.college === college.name);
+      const relatedEvents = events.filter(e => e.collegeId === college.id);
 
       // College cards can participate in global interest/skill filtering by
       // checking whether that college has matching people, clubs, or events.
@@ -531,7 +572,7 @@ export default function Discover() {
         relatedPeople.some(p => matchesAny(p.interests, filters.interests)) ||
         relatedClubs.some(c => matchesAny([c.category, ...c.tags, c.description], filters.interests)) ||
         relatedEvents.some(e => {
-          const club = getEventClub(e);
+          const club = getEventClub(e, clubs);
           return matchesAny([e.title, e.description, e.hostName, club?.category ?? '', ...(club?.tags ?? [])], filters.interests);
         });
 
@@ -539,7 +580,7 @@ export default function Discover() {
         relatedPeople.some(p => matchesAny(p.skills, filters.skills)) ||
         relatedClubs.some(c => matchesAny([c.category, ...c.tags, c.description], filters.skills)) ||
         relatedEvents.some(e => {
-          const club = getEventClub(e);
+          const club = getEventClub(e, clubs);
           return matchesAny([e.title, e.description, e.hostName, club?.category ?? '', ...(club?.tags ?? [])], filters.skills);
         });
 
@@ -551,7 +592,7 @@ export default function Discover() {
         skillMatches
       );
     });
-  }, [searchQuery, filters, allPeople]);
+  }, [searchQuery, filters, allPeople, clubs, colleges, events]);
 
   const hasActiveFilters = Object.values(filters).some(v => v !== '') || searchQuery !== '';
 
@@ -561,6 +602,9 @@ export default function Discover() {
   };
 
   const renderContent = () => {
+    if (isLoading) {
+      return <div className="py-16 text-center text-on-surface-variant">Loading campus data...</div>;
+    }
     switch (activeTab) {
       case 'People':
         return <PeopleView people={filteredPeople} />;
@@ -785,14 +829,14 @@ export default function Discover() {
               </button>
               {openDropdown === 'college' && (
                 <div className="absolute top-full mt-xs left-0 bg-surface border border-outline-variant rounded-xl shadow-xl z-[100] min-w-[200px] max-h-72 overflow-y-auto">
-                  {COLLEGE_OPTIONS.map(opt => (
+                  {colleges.map(college => (
                     <button
-                      key={opt}
-                      onClick={() => setFilter('college', opt)}
-                      className={`w-full text-left px-md py-sm font-label-sm text-label-sm hover:bg-surface-container-high transition-colors cursor-pointer ${filters.college === opt ? 'text-primary bg-primary-container/20' : 'text-on-surface'
+                      key={college.id}
+                      onClick={() => setFilter('college', college.name)}
+                      className={`w-full text-left px-md py-sm font-label-sm text-label-sm hover:bg-surface-container-high transition-colors cursor-pointer ${filters.college === college.name ? 'text-primary bg-primary-container/20' : 'text-on-surface'
                         }`}
                     >
-                      {opt}
+                      {college.name}
                     </button>
                   ))}
                 </div>
@@ -825,6 +869,11 @@ export default function Discover() {
       </header>
 
       <div className="p-margin-mobile md:p-margin-desktop max-w-[1200px] mx-auto w-full">
+        {discoverError && (
+          <p className="mb-lg rounded-lg border border-error/40 bg-error-container/30 p-md text-sm text-on-error-container">
+            {discoverError}
+          </p>
+        )}
         <AnimatePresence mode="wait">{renderContent()}</AnimatePresence>
       </div>
     </div>

@@ -64,7 +64,7 @@ function Detail({ item, onClose }: { item: ScoredOpportunity; onClose: () => voi
 
   const { outcome, loading, retry } = useAiOutcome({
     enabled: true,
-    signature: signatureOf('opp', o.id, item.score, snapshot.role?.id),
+    signature: signatureOf('opp', snapshot, item),
     fallback: explainOpportunityLocally(item),
     fetcher: fresh => explainOpportunityMatch(snapshot, item, { fresh }),
   });

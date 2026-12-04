@@ -63,7 +63,7 @@ export default function CareerRoadmap() {
     return () => clearTimeout(t);
   }, [targetId, roadmap?.updatedAt]);
 
-  const sig = signatureOf('roadmap', roadmap?.roleId, roadmap?.phases.map(p => [p.id, p.status, p.tasks.length]), roadmap?.adaptations.length);
+  const sig = signatureOf('roadmap', snapshot);
   const { outcome: notesOutcome, loading: notesLoading, retry } = useAiOutcome({
     enabled: Boolean(roadmap && role),
     signature: sig,

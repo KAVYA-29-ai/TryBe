@@ -1,22 +1,47 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getClubsByCollege } from '../../data/clubs';
 import { useApp } from '../../context/AppContext';
+import type { Club } from '../../data/types';
+import { clubService, mapClubRow } from '../../services/clubService';
 
-const COLLEGE_ID = 'gla-university';
 const CATEGORIES = ['All', 'Technology', 'Arts & Design', 'Business', 'Sports', 'Social Impact', 'Gaming'];
 
 function normalize(s: string) {
   return s.trim().toLowerCase();
 }
 
-export function ClubsTab() {
+export function ClubsTab({ collegeId }: { collegeId: string }) {
   const navigate = useNavigate();
-  const { joinedClubs, joinClub, leaveClub, getClubMemberCount } = useApp();
+  const { joinedClubs, joinClub, leaveClub, getClubMemberCount, showToast } = useApp();
+  const [allClubs, setAllClubs] = useState<Club[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
 
-  const allClubs = getClubsByCollege(COLLEGE_ID);
+  useEffect(() => {
+    let active = true;
+    if (!collegeId) {
+      setAllClubs([]);
+      setIsLoading(false);
+      return;
+    }
+
+    clubService.getClubs({ collegeId })
+      .then(rows => {
+        if (active) setAllClubs(rows.map(mapClubRow));
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load clubs.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [collegeId]);
 
   const filtered = allClubs.filter(club => {
     const matchesSearch =
@@ -28,11 +53,29 @@ export function ClubsTab() {
     return matchesSearch && matchesCategory;
   });
 
+  const toggleClub = async (clubId: string, joined: boolean) => {
+    await (joined ? leaveClub(clubId) : joinClub(clubId));
+    try {
+      const rows = await clubService.getClubs({ collegeId });
+      setAllClubs(rows.map(mapClubRow));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to refresh clubs.', 'error');
+    }
+  };
+
+  if (isLoading) {
+    return     <div className="flex-1 text-center py-12 text-on-surface-variant">Loading campus clubs...</div>;
+  }
+
+  if (loadError) {
+    return <div className="flex-1 text-center py-12 text-error">{loadError}</div>;
+  }
+
   return (
     <div className="flex-1 flex flex-col gap-lg max-w-[700px]">
       <div className="flex flex-col gap-md">
         <div className="flex flex-col gap-xs">
-          <h2 className="font-headline-md text-headline-md text-on-surface">Discover Clubs at GLA University</h2>
+          <h2 className="font-headline-md text-headline-md text-on-surface">Discover campus clubs</h2>
           <p className="font-body-sm text-body-sm text-on-surface-variant">
             Find your community and explore your passions with fellow students.
           </p>
@@ -134,7 +177,7 @@ export function ClubsTab() {
                     View
                   </button>
                   <button
-                    onClick={() => (joined ? leaveClub(club.id) : joinClub(club.id))}
+                    onClick={() => void toggleClub(club.id, joined)}
                     className={`flex-1 py-base rounded-lg font-label-sm text-label-sm transition-all ${
                       joined
                         ? 'bg-surface-container-high border border-outline-variant text-on-surface hover:bg-error-container hover:text-on-error-container hover:border-error-container'

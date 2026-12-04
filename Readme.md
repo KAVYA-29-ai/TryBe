@@ -419,11 +419,11 @@ Assessments / roadmap ──┘        (src/career/engine — pure, deterministi
 
 ```bash
 cp .env.example .env.local
-# set GEMINI_API_KEY=...   (server-side only, no VITE_ prefix)
+# set GROK_API_KEY=...     (server-side only, no VITE_ prefix)
 npm run dev
 ```
 
-The key is read by a small proxy (`server/aiProxy.ts`, a Vite plugin that reuses the existing `@google/genai` dependency) and is never bundled into browser code. The proxy validates input, caps request size, rate-limits per IP and returns only generic errors.
+The Grok key is read by the server-side proxy (`server/aiProxy.ts`) and is never bundled into browser code. Groq and Gemini can be configured as fallbacks. The proxy validates input, caps request size, rate-limits per IP and returns only generic errors.
 
 > **Static hosting (GitHub Pages):** the production site has no server, so AI is reported as unavailable and the rules-based engine is used. To enable AI in production, host the proxy (or an equivalent endpoint with the same `GET /status` and `POST /` contract) elsewhere and set `VITE_AI_ENDPOINT` at build time. Do **not** put a secret in any `VITE_` variable.
 
@@ -441,16 +441,18 @@ The key is read by a small proxy (`server/aiProxy.ts`, a Vite plugin that reuses
 | Command           | Purpose                                |
 | :---------------- | :------------------------------------- |
 | `npm run dev`     | Start the development server           |
-| `npm run build`   | Type-check and create production build |
+| `npm run build`   | Create the production build             |
 | `npm run preview` | Preview the production build           |
 | `npm run lint`    | Run static analysis                    |
 | `npm run verify:career` | Verify the career engine and AI output guards |
+| `npm run verify:ai` | Verify the AI proxy and provider fallback |
 
 ---
 
 # 🔄 CI/CD
 
-TryBe uses **GitHub Actions** to automate quality checks and deployment.
+TryBe uses **GitHub Actions** for checks on every push and pull request. Pushes to
+`main` can deploy to Vercel after the checks pass.
 
 ```text
               Push / Pull Request
@@ -470,7 +472,9 @@ TryBe uses **GitHub Actions** to automate quality checks and deployment.
               └────────┬────────┘
                        ▼
               ┌─────────────────┐
-              │      Lint       │
+              │     Checks     │
+              │ type / career  │
+              │   / AI proxy   │
               └────────┬────────┘
                        ▼
               ┌─────────────────┐
@@ -482,52 +486,42 @@ TryBe uses **GitHub Actions** to automate quality checks and deployment.
                        │
                        ▼
               ┌─────────────────┐
-              │  GitHub Pages   │
-              │    Deployment   │
+              │ Vercel deploy   │
+              │  if configured  │
               └─────────────────┘
 ```
 
 ### Pipeline behavior
 
-* Every push/PR runs dependency installation, linting, and build checks.
-* Pushes to `main` trigger production deployment.
-* npm caching keeps CI execution efficient.
-* Deployment is handled through GitHub Actions.
+* Every push and pull request runs type-checking, career checks, mocked AI proxy checks, and a production build.
+* A push to `main` deploys to Vercel only when the deployment secrets are configured.
+* The AI proxy checks mock provider responses and never require or send API keys.
 
 Workflow:
 
 ```text
-.github/workflows/ci-cd.yml
+.github/workflows/ci.yml
 ```
 
 ---
 
 # 🌐 Deployment
 
-The project is configured for **GitHub Pages** deployment through the CI/CD workflow.
-
-### One-time setup
-
-1. Open the repository.
-2. Go to **Settings → Pages**.
-3. Select **GitHub Actions** as the deployment source.
-4. Push to `main`.
-5. GitHub Actions builds and deploys the application.
-
-The application will be available at:
+The project has a Vercel configuration in `vercel.json`. To enable the workflow's
+production deploy, add these repository Actions secrets:
 
 ```text
-https://<username>.github.io/<repo-name>/
+VERCEL_TOKEN
+VERCEL_ORG_ID
+VERCEL_PROJECT_ID
 ```
 
-### Vite base path
+Set AI provider keys in the Vercel project's server-side environment variables as well:
 
-For project-based GitHub Pages deployments, configure the correct base path:
-
-```ts
-export default defineConfig({
-  base: "/REPO-NAME/",
-});
+```env
+GROK_API_KEY    # xAI Grok primary provider
+GROQ_API_KEY    # Groq fallback (a different provider)
+GEMINI_API_KEY  # Gemini fallback
 ```
 
 ---
@@ -545,7 +539,16 @@ VITE_API_BASE_URL=
 VITE_APP_NAME=TryBe
 
 # AI career layer (optional, server-side only — see "AI Career Intelligence Layer")
+GROK_API_KEY=
+GROK_MODEL=grok-4.7
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-120b
 GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash
+
+# Supabase client (public anon key only; never use the service-role key here)
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
 ```
 
 A `.env.example` file should be maintained so contributors know which variables are required.

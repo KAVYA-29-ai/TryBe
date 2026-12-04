@@ -65,62 +65,6 @@ export const EVENTS: Event[] = [
     hostName: 'Marcus Thorne',
   },
 
-  // ── Amity Noida ──────────────────────────────────────────────
-  {
-    id: 'amity-robotics-comp',
-    title: 'Robo Wars: Inter-College Robotics Competition',
-    description:
-      'Amity\'s annual robotics competition. Register your team and compete in line following, maze solving, and combat categories.',
-    date: 'Next Week',
-    time: '10:00 AM',
-    location: 'Amity Robotics Arena',
-    collegeId: 'amity-noida',
-    clubId: 'amity-robotics',
-    isFeatured: true,
-    hostName: 'Robotics Club',
-  },
-  {
-    id: 'amity-media-workshop',
-    title: 'Media Production Masterclass',
-    description:
-      'Learn professional video editing and storytelling techniques from industry experts at this full-day workshop.',
-    date: 'Next Saturday',
-    time: '9:00 AM',
-    location: 'Amity Media Center',
-    collegeId: 'amity-noida',
-    clubId: 'amity-media-house',
-    isFeatured: false,
-    hostName: 'Nisha Gupta',
-  },
-
-  // ── Sanskriti University ──────────────────────────────────────
-  {
-    id: 'sanskriti-cultural-fest',
-    title: 'Rang Utsav: Annual Cultural Festival',
-    description:
-      'Sanskriti\'s flagship cultural festival featuring dance, music, drama, and art competitions from colleges across UP.',
-    date: 'Next Month',
-    time: '11:00 AM',
-    location: 'Main Campus Grounds',
-    collegeId: 'sanskriti-university',
-    isFeatured: true,
-    hostName: 'Student Council',
-  },
-
-  // ── Delhi University ──────────────────────────────────────────
-  {
-    id: 'du-mun-conference',
-    title: 'DU National MUN Conference 2026',
-    description:
-      'One of Delhi\'s largest Model United Nations conferences. Register as a delegate or join as an observer. Debate global policy challenges.',
-    date: 'Next Month',
-    time: '9:00 AM',
-    location: 'Convention Center, North Campus',
-    collegeId: 'delhi-university',
-    clubId: 'du-debate',
-    isFeatured: true,
-    hostName: 'DU Debate Society',
-  },
 ];
 
 export function getEventById(id: string): Event | undefined {

@@ -1,20 +1,40 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { CLUBS } from '../data/clubs';
 import { Modal } from '../components/Modal';
+import type { Club } from '../data/types';
+import { clubService, mapClubRow } from '../services/clubService';
+import { profileService } from '../services/profileService';
 
 type ProfileTab = 'Activity' | 'About' | 'Clubs' | 'Projects';
 
 export default function Profile() {
-  const { userProfile, updateUserProfile, joinedClubs, rsvpdEvents, interestedEvents, homePosts, projects, logout } = useApp();
+  const { userProfile, updateUserProfile, rsvpdEvents, interestedEvents, homePosts, projects, logout, showToast } = useApp();
   const navigate = useNavigate();
+  const [myClubs, setMyClubs] = useState<Club[]>([]);
   const [activeTab, setActiveTab] = useState<ProfileTab>('Activity');
   const [showEditModal, setShowEditModal] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
-  const myClubs = CLUBS.filter(c => joinedClubs.has(c.id));
+  useEffect(() => {
+    let active = true;
+    clubService.getMyClubs()
+      .then(rows => {
+        const clubs = rows.flatMap(row => {
+          const club = Array.isArray(row.club) ? row.club[0] : row.club;
+          return club ? [mapClubRow(club)] : [];
+        });
+        if (active) setMyClubs(clubs);
+      })
+      .catch(error => {
+        if (active) showToast(error instanceof Error ? error.message : 'Unable to load your clubs.', 'error');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [showToast, userProfile.id]);
   const myProjects = projects.filter(p => p.isOwn);
   const myPosts = homePosts.filter(p => p.authorName === userProfile.name || p.authorId === userProfile.username);
 
@@ -186,9 +206,10 @@ export default function Profile() {
         {showEditModal && (
           <EditProfileModal
             profile={userProfile}
-            onSave={updates => {
-              updateUserProfile(updates);
-              setShowEditModal(false);
+            onSave={async updates => {
+              const saved = await updateUserProfile(updates);
+              if (saved) setShowEditModal(false);
+              return saved;
             }}
             onClose={() => setShowEditModal(false)}
           />
@@ -360,7 +381,7 @@ function AboutTab({ profile }: { profile: ReturnType<typeof useApp>['userProfile
 
 // ── Clubs Tab ──────────────────────────────────────────────────
 
-function ClubsTab({ clubs }: { clubs: typeof CLUBS }) {
+function ClubsTab({ clubs }: { clubs: Club[] }) {
   if (clubs.length === 0) {
     return (
       <div className="text-center py-12 text-on-surface-variant border border-outline-variant border-dashed rounded-xl">
@@ -437,7 +458,7 @@ function ProjectsTab({ projects }: { projects: ReturnType<typeof useApp>['projec
 
 interface EditProfileModalProps {
   profile: ReturnType<typeof useApp>['userProfile'];
-  onSave: (updates: Partial<ReturnType<typeof useApp>['userProfile']>) => void;
+  onSave: (updates: Partial<ReturnType<typeof useApp>['userProfile']>) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -451,23 +472,44 @@ function EditProfileModal({ profile, onSave, onClose }: EditProfileModalProps) {
     skillsStr: profile.skills.join(', '),
     interestsStr: profile.interests.join(', '),
   });
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
-  const handleSubmit = (e: FormEvent) => {
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview('');
+      return;
+    }
+    const previewUrl = URL.createObjectURL(avatarFile);
+    setAvatarPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [avatarFile]);
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setIsSaving(true);
-    setTimeout(() => {
-      onSave({
+    setSaveError('');
+    try {
+      const avatar = avatarFile
+        ? await profileService.uploadAvatar(avatarFile)
+        : form.avatar.trim() || profile.avatar;
+      const saved = await onSave({
         name: form.name.trim() || profile.name,
         username: form.username.trim().replace(/^@/, '') || profile.username,
         bio: form.bio.trim(),
         location: form.location.trim(),
-        avatar: form.avatar.trim() || profile.avatar,
+        avatar,
         skills: form.skillsStr.split(',').map(s => s.trim()).filter(Boolean),
         interests: form.interestsStr.split(',').map(s => s.trim()).filter(Boolean),
       });
+      if (!saved) setSaveError('Profile changes could not be saved. Check the error message and try again.');
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Unable to save profile changes.');
+    } finally {
       setIsSaving(false);
-    }, 200);
+    }
   };
 
   return (
@@ -489,11 +531,9 @@ function EditProfileModal({ profile, onSave, onClose }: EditProfileModalProps) {
             Cancel
           </button>
           <button
-            type="button"
+            type="submit"
+            form="edit-profile-form"
             disabled={isSaving}
-            onClick={(e) => {
-              handleSubmit(e as any);
-            }}
             className="px-lg py-sm rounded-lg bg-primary text-on-primary font-label-md hover:opacity-90 transition-all disabled:opacity-60 flex items-center gap-xs cursor-pointer"
           >
             {isSaving ? (
@@ -512,6 +552,7 @@ function EditProfileModal({ profile, onSave, onClose }: EditProfileModalProps) {
       }
     >
       <form id="edit-profile-form" onSubmit={handleSubmit} className="flex flex-col gap-md w-full">
+        {saveError && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{saveError}</p>}
         <div className="w-full">
           <label className="block font-label-sm font-medium text-on-surface-variant mb-xs">Full Name</label>
           <input
@@ -538,14 +579,27 @@ function EditProfileModal({ profile, onSave, onClose }: EditProfileModalProps) {
         </div>
 
         <div className="w-full">
-          <label className="block font-label-sm font-medium text-on-surface-variant mb-xs">Avatar Image URL</label>
+          <label className="block font-label-sm font-medium text-on-surface-variant mb-xs">Profile photo (JPG, PNG, WebP, or GIF; up to 5 MB)</label>
           <input
-            type="text"
-            value={form.avatar}
-            onChange={e => setForm(f => ({ ...f, avatar: e.target.value }))}
-            className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-sm px-md text-on-surface focus:outline-none focus:border-primary transition-colors"
-            placeholder="https://..."
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            onChange={e => {
+              const file = e.target.files?.[0] || null;
+              setAvatarFile(file);
+              if (file) setSaveError('');
+            }}
+            className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-sm px-md text-on-surface file:mr-sm file:rounded-md file:border-0 file:bg-primary-container file:px-sm file:py-xs file:text-on-primary-container"
           />
+          {(avatarPreview || form.avatar) && (
+            <div className="mt-sm flex items-center gap-md">
+              <img src={avatarPreview || form.avatar} alt="Profile photo preview" className="h-16 w-16 rounded-full border border-outline-variant object-cover" />
+              {avatarFile && (
+                <button type="button" onClick={() => setAvatarFile(null)} className="text-label-sm text-primary hover:underline">
+                  Remove selected photo
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="w-full">

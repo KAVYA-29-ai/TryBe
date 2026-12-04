@@ -49,6 +49,7 @@ import CareerRoadmap from './pages/career/CareerRoadmap';
 import Opportunities from './pages/career/Opportunities';
 import MentorDashboard from './pages/career/MentorDashboard';
 import InterviewStudio from './pages/career/InterviewStudio';
+import AdminDashboard from './pages/AdminDashboard';
 
 
 // ============================================================
@@ -56,13 +57,21 @@ import InterviewStudio from './pages/career/InterviewStudio';
 // ============================================================
 
 function ProtectedLayout() {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, authReady } = useApp();
 
+  if (!authReady) {
+    return <div className="min-h-screen flex items-center justify-center bg-background text-on-surface-variant">Loading account...</div>;
+  }
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
   return <Layout />;
+}
+
+function CollegeAdminRoute() {
+  const { isCollegeAdmin } = useApp();
+  return isCollegeAdmin ? <AdminDashboard /> : <Navigate to="/home" replace />;
 }
 
 
@@ -75,8 +84,11 @@ function PublicAuthRoute({
 }: {
   children: React.ReactElement;
 }) {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, authReady } = useApp();
 
+  if (!authReady) {
+    return <div className="min-h-screen flex items-center justify-center bg-background text-on-surface-variant">Loading account...</div>;
+  }
   if (isAuthenticated) {
     return <Navigate to="/home" replace />;
   }
@@ -183,6 +195,11 @@ export default function App() {
             <Route
               path="/college/:collegeId"
               element={<CollegeExplore />}
+            />
+
+            <Route
+              path="/admin"
+              element={<CollegeAdminRoute />}
             />
 
             {/* Clubs */}

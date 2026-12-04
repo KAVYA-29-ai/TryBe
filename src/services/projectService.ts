@@ -44,6 +44,7 @@ export const projectService = {
     title: string;
     description?: string;
     technologies: string[];
+    skills?: string[];
     teamSizeRequired?: number;
     deadline?: string;
     campusType?: string;
@@ -62,6 +63,7 @@ export const projectService = {
         deadline: params.deadline || null,
         campus_type: params.campusType || null,
         project_type: params.projectType || null,
+        tags: params.skills || [],
       })
       .select()
       .single();
@@ -69,11 +71,12 @@ export const projectService = {
     if (projectError) throw projectError;
 
     // Add owner to project_members
-    await supabase.from('project_members').insert({
+    const { error: memberError } = await supabase.from('project_members').insert({
       project_id: project.id,
       user_id: user.user.id,
       role: 'owner',
     });
+    if (memberError) throw memberError;
 
     // Add tech tags
     if (params.technologies && params.technologies.length > 0) {
@@ -81,7 +84,8 @@ export const projectService = {
         project_id: project.id,
         name: tech.trim(),
       }));
-      await supabase.from('project_technologies').insert(techInserts);
+      const { error: technologyError } = await supabase.from('project_technologies').insert(techInserts);
+      if (technologyError) throw technologyError;
     }
 
     return project;

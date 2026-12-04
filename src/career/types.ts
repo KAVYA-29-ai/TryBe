@@ -412,6 +412,7 @@ export interface StudentProject {
 export interface StudentRecord {
   id: string;
   name: string;
+  bio?: string;
   avatar?: string;
   college: string;
   /** Skills as listed on the student's TRYBE profile (free text). */

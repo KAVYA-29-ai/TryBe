@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { getCollegeById, PRIMARY_COLLEGE_ID } from '../data/colleges';
-import { getClubsByCollege } from '../data/clubs';
-import { getEventsByCollege } from '../data/events';
 import { useApp } from '../context/AppContext';
+import type { Club, College } from '../data/types';
+import { clubService, mapClubRow } from '../services/clubService';
+import { collegeService } from '../services/collegeService';
+import { Modal } from '../components/Modal';
+import { EventsTab } from '../components/college/EventsTab';
 
 // CollegeExplore handles /college/:collegeId
 // — Primary college shows: Feed, Clubs, Events, About, Discussions
@@ -16,15 +18,52 @@ type OtherTab = 'About' | 'Clubs' | 'Events';
 export default function CollegeExplore() {
   const { collegeId } = useParams<{ collegeId: string }>();
   const navigate = useNavigate();
+  const { userProfile } = useApp();
+  const [college, setCollege] = useState<College | null>(null);
+  const [canEditCollege, setCanEditCollege] = useState(false);
+  const [isLoadingCollege, setIsLoadingCollege] = useState(true);
+  const [collegeError, setCollegeError] = useState('');
 
-  const college = getCollegeById(collegeId ?? '');
+  useEffect(() => {
+    let active = true;
+    setIsLoadingCollege(true);
+    setCollege(null);
+    setCollegeError('');
+    setCanEditCollege(false);
+    if (!collegeId) {
+      setCollegeError('College not found.');
+      setIsLoadingCollege(false);
+      return;
+    }
+
+    Promise.all([
+      collegeService.getCollegeById(collegeId, userProfile.collegeId),
+      collegeService.getMyRole(collegeId),
+    ]).then(([loadedCollege, role]) => {
+      if (!active) return;
+      setCollege(loadedCollege);
+      setCanEditCollege(role === 'admin');
+    }).catch(error => {
+      if (active) setCollegeError(error instanceof Error ? error.message : 'Unable to load this college.');
+    }).finally(() => {
+      if (active) setIsLoadingCollege(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [collegeId, userProfile.collegeId]);
+
+  if (isLoadingCollege) {
+    return <div className="flex-1 py-xl text-center text-on-surface-variant">Loading college...</div>;
+  }
 
   if (!college) {
     return (
       <div className="flex-1 flex items-center justify-center flex-col gap-md text-on-surface-variant p-xl">
         <span className="material-symbols-outlined text-5xl">domain_disabled</span>
         <h2 className="font-headline-md text-on-surface">College not found</h2>
-        <p className="font-body-md">The college &ldquo;{collegeId}&rdquo; does not exist.</p>
+        <p className="font-body-md">{collegeError || `The college "${collegeId}" does not exist.`}</p>
         <button
           onClick={() => navigate('/college')}
           className="mt-md px-lg py-sm bg-primary text-on-primary rounded-lg font-label-md hover:opacity-90 transition-colors"
@@ -35,20 +74,20 @@ export default function CollegeExplore() {
     );
   }
 
-  const isPrimary = college.id === PRIMARY_COLLEGE_ID;
+  const isPrimary = college.isPrimary;
 
   // If it's the primary college, redirect to /college (the full dashboard)
   // We allow the page to render for direct URL access but note it's the primary
   if (isPrimary) {
-    return <PrimaryCollegeDashboard college={college} />;
+    return <PrimaryCollegeDashboard college={college} canEditCollege={canEditCollege} onCollegeUpdated={setCollege} />;
   }
 
-  return <OtherCollegePage college={college} />;
+  return <OtherCollegePage college={college} canEditCollege={canEditCollege} onCollegeUpdated={setCollege} />;
 }
 
 // ── Primary College (same college as user's) ───────────────────────
 
-function PrimaryCollegeDashboard({ college }: { college: ReturnType<typeof getCollegeById> & {} }) {
+function PrimaryCollegeDashboard({ college, canEditCollege, onCollegeUpdated }: { college: College; canEditCollege: boolean; onCollegeUpdated: (college: College) => void }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<PrimaryTab>('About');
   const tabs: PrimaryTab[] = ['Feed', 'Clubs', 'Events', 'About', 'Discussions'];
@@ -57,6 +96,8 @@ function PrimaryCollegeDashboard({ college }: { college: ReturnType<typeof getCo
     <div className="flex-1 flex flex-col overflow-hidden bg-background">
       <CollegeHeader
         college={college}
+        canEditCollege={canEditCollege}
+        onCollegeUpdated={onCollegeUpdated}
         isPrimary
         onBack={() => navigate('/college')}
         tabs={tabs}
@@ -104,7 +145,7 @@ function PrimaryCollegeDashboard({ college }: { college: ReturnType<typeof getCo
 
 // ── Other College ──────────────────────────────────────────────
 
-function OtherCollegePage({ college }: { college: ReturnType<typeof getCollegeById> & {} }) {
+function OtherCollegePage({ college, canEditCollege, onCollegeUpdated }: { college: College; canEditCollege: boolean; onCollegeUpdated: (college: College) => void }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<OtherTab>('About');
   const tabs: OtherTab[] = ['About', 'Clubs', 'Events'];
@@ -113,6 +154,8 @@ function OtherCollegePage({ college }: { college: ReturnType<typeof getCollegeBy
     <div className="flex-1 flex flex-col overflow-hidden bg-background">
       <CollegeHeader
         college={college}
+        canEditCollege={canEditCollege}
+        onCollegeUpdated={onCollegeUpdated}
         isPrimary={false}
         onBack={() => navigate('/college')}
         tabs={tabs}
@@ -143,7 +186,9 @@ function OtherCollegePage({ college }: { college: ReturnType<typeof getCollegeBy
 // ── Shared header ──────────────────────────────────────────────
 
 interface CollegeHeaderProps {
-  college: NonNullable<ReturnType<typeof getCollegeById>>;
+  college: College;
+  canEditCollege: boolean;
+  onCollegeUpdated: (college: College) => void;
   isPrimary: boolean;
   onBack: () => void;
   tabs: string[];
@@ -151,7 +196,8 @@ interface CollegeHeaderProps {
   onTabChange: (tab: string) => void;
 }
 
-function CollegeHeader({ college, isPrimary, onBack, tabs, activeTab, onTabChange }: CollegeHeaderProps) {
+function CollegeHeader({ college, isPrimary, canEditCollege, onCollegeUpdated, onBack, tabs, activeTab, onTabChange }: CollegeHeaderProps) {
+  const [isEditing, setIsEditing] = useState(false);
   return (
     <div className="w-full bg-surface-container border-b border-outline-variant relative overflow-hidden shrink-0">
       <div className="absolute inset-0 opacity-20 bg-gradient-to-r from-primary-container to-transparent pointer-events-none" />
@@ -184,6 +230,16 @@ function CollegeHeader({ college, isPrimary, onBack, tabs, activeTab, onTabChang
             </p>
           </div>
         </div>
+        {canEditCollege && (
+          <button
+            type="button"
+            onClick={() => setIsEditing(true)}
+            className="rounded-lg border border-outline-variant bg-surface px-md py-sm font-label-md text-on-surface hover:border-primary hover:text-primary flex items-center gap-xs"
+          >
+            <span className="material-symbols-outlined text-[18px]">edit</span>
+            Edit college
+          </button>
+        )}
       </div>
 
       <div className="max-w-[1200px] mx-auto px-margin-mobile md:px-margin-desktop">
@@ -203,13 +259,112 @@ function CollegeHeader({ college, isPrimary, onBack, tabs, activeTab, onTabChang
           ))}
         </div>
       </div>
+      <CollegeEditor
+        college={college}
+        isOpen={isEditing}
+        onClose={() => setIsEditing(false)}
+        onSaved={onCollegeUpdated}
+      />
     </div>
+  );
+}
+
+function CollegeEditor({
+  college,
+  isOpen,
+  onClose,
+  onSaved,
+}: {
+  college: College;
+  isOpen: boolean;
+  onClose: () => void;
+  onSaved: (college: College) => void;
+}) {
+  const [name, setName] = useState(college.name);
+  const [description, setDescription] = useState(college.about);
+  const [city, setCity] = useState(college.city);
+  const [state, setState] = useState(college.state);
+  const [website, setWebsite] = useState(college.website || '');
+  const [establishedYear, setEstablishedYear] = useState(college.establishedYear?.toString() || '');
+  const [imageUrl, setImageUrl] = useState(college.image === '/logo.png' ? '' : college.image);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setName(college.name);
+    setDescription(college.about);
+    setCity(college.city);
+    setState(college.state);
+    setWebsite(college.website || '');
+    setEstablishedYear(college.establishedYear?.toString() || '');
+    setImageUrl(college.image === '/logo.png' ? '' : college.image);
+    setError('');
+  }, [college, isOpen]);
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const year = establishedYear ? Number(establishedYear) : null;
+    if (year !== null && (!Number.isInteger(year) || year < 1000 || year > new Date().getFullYear() + 10)) {
+      setError('Enter a valid establishment year.');
+      return;
+    }
+
+    setIsSaving(true);
+    setError('');
+    try {
+      const updated = await collegeService.updateCollege(college.id, {
+        name: name.trim(),
+        description: description.trim() || null,
+        location_city: city.trim() || null,
+        location_state: state.trim() || null,
+        website: website.trim() || null,
+        established_year: year,
+        image_url: imageUrl.trim() || null,
+        cover_image_url: imageUrl.trim() || null,
+      }, college.isPrimary ? college.id : undefined);
+      onSaved(updated);
+      onClose();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to update college details.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} title={`Edit ${college.name}`} subtitle="Update the public details shown to students." size="lg" icon="edit">
+      <form onSubmit={save} className="w-full flex flex-col gap-md">
+        {error && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{error}</p>}
+        <label className="font-label-sm text-on-surface">
+          College name
+          <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={name} onChange={event => setName(event.target.value)} required minLength={2} maxLength={150} />
+        </label>
+        <label className="font-label-sm text-on-surface">
+          Description
+          <textarea className="mt-xs w-full min-h-24 rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={description} onChange={event => setDescription(event.target.value)} maxLength={5000} />
+        </label>
+        <div className="grid gap-md sm:grid-cols-2">
+          <label className="font-label-sm text-on-surface">City<input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={city} onChange={event => setCity(event.target.value)} maxLength={100} /></label>
+          <label className="font-label-sm text-on-surface">State<input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={state} onChange={event => setState(event.target.value)} maxLength={100} /></label>
+          <label className="font-label-sm text-on-surface">Website<input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="url" value={website} onChange={event => setWebsite(event.target.value)} /></label>
+          <label className="font-label-sm text-on-surface">Established year<input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="number" min={1000} max={new Date().getFullYear() + 10} value={establishedYear} onChange={event => setEstablishedYear(event.target.value)} /></label>
+        </div>
+        <label className="font-label-sm text-on-surface">
+          Cover image URL
+          <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="url" value={imageUrl} onChange={event => setImageUrl(event.target.value)} />
+        </label>
+        <button type="submit" disabled={isSaving} className="self-start rounded-lg bg-primary px-lg py-sm font-label-md text-on-primary disabled:opacity-60">
+          {isSaving ? 'Saving...' : 'Save college'}
+        </button>
+      </form>
+    </Modal>
   );
 }
 
 // ── About section ──────────────────────────────────────────────
 
-function CollegeAboutSection({ college }: { college: NonNullable<ReturnType<typeof getCollegeById>> }) {
+function CollegeAboutSection({ college }: { college: College }) {
   return (
     <div className="flex flex-col gap-lg max-w-[700px]">
       <div className="bg-surface rounded-xl border border-outline-variant p-lg flex flex-col gap-md">
@@ -249,9 +404,28 @@ function CollegeAboutSection({ college }: { college: NonNullable<ReturnType<type
 // ── Clubs section ──────────────────────────────────────────────
 
 function CollegeClubsSection({ collegeId }: { collegeId: string }) {
-  const clubs = getClubsByCollege(collegeId);
-  const { joinedClubs, joinClub, leaveClub, getClubMemberCount } = useApp();
+  const { joinedClubs, joinClub, leaveClub, getClubMemberCount, showToast } = useApp();
+  const [clubs, setClubs] = useState<Club[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
+  useEffect(() => {
+    let active = true;
+    clubService.getClubs({ collegeId })
+      .then(rows => {
+        if (active) setClubs(rows.map(mapClubRow));
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load clubs.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [collegeId]);
 
   const filtered = clubs.filter(c =>
     normalize(c.title + c.description + c.category).includes(normalize(search))
@@ -259,6 +433,24 @@ function CollegeClubsSection({ collegeId }: { collegeId: string }) {
 
   function normalize(s: string) {
     return s.trim().toLowerCase();
+  }
+
+  const toggleClub = async (clubId: string, isJoined: boolean) => {
+    await (isJoined ? leaveClub(clubId) : joinClub(clubId));
+    try {
+      const rows = await clubService.getClubs({ collegeId });
+      setClubs(rows.map(mapClubRow));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to refresh clubs.', 'error');
+    }
+  };
+
+  if (isLoading) {
+    return <div className="text-center py-16 text-on-surface-variant">Loading clubs...</div>;
+  }
+
+  if (loadError) {
+    return <div className="text-center py-16 text-error">{loadError}</div>;
   }
 
   if (clubs.length === 0) {
@@ -316,7 +508,7 @@ function CollegeClubsSection({ collegeId }: { collegeId: string }) {
                   </p>
                 </div>
                 <button
-                  onClick={() => (joined ? leaveClub(club.id) : joinClub(club.id))}
+                  onClick={() => void toggleClub(club.id, joined)}
                   className={`w-full py-base rounded-lg font-label-sm text-label-sm transition-all ${
                     joined
                       ? 'bg-surface-container-high border border-outline-variant text-on-surface hover:bg-error-container hover:text-on-error-container'
@@ -337,105 +529,5 @@ function CollegeClubsSection({ collegeId }: { collegeId: string }) {
 // ── Events section ─────────────────────────────────────────────
 
 function CollegeEventsSection({ collegeId }: { collegeId: string }) {
-  const events = getEventsByCollege(collegeId);
-  const { rsvpdEvents, interestedEvents, rsvpEvent, cancelRsvp, markInterested, removeInterested } = useApp();
-
-  if (events.length === 0) {
-    return (
-      <div className="text-center py-16 text-on-surface-variant">
-        <span className="material-symbols-outlined text-4xl mb-4 block">event_busy</span>
-        <p className="font-body-md">No upcoming events for this college.</p>
-      </div>
-    );
-  }
-
-  const featured = events.find(e => e.isFeatured);
-  const rest = events.filter(e => !e.isFeatured);
-
-  return (
-    <div className="flex flex-col gap-lg max-w-[700px]">
-      {featured && (
-        <div className="bg-surface rounded-xl border border-outline-variant overflow-hidden flex flex-col">
-          {featured.image && (
-            <div className="h-48 bg-surface-container-high relative">
-              <img alt={featured.title} className="w-full h-full object-cover opacity-60" src={featured.image} />
-              <div className="absolute inset-0 bg-gradient-to-t from-surface to-transparent" />
-              <div className="absolute bottom-md left-md">
-                <span className="px-sm py-base bg-primary text-on-primary rounded-full font-label-sm text-label-sm">
-                  Featured Event
-                </span>
-              </div>
-            </div>
-          )}
-          <div className="p-md flex flex-col gap-md">
-            <div className="flex justify-between items-start">
-              <div className="flex flex-col gap-xs">
-                <h2 className="font-headline-md text-headline-md text-on-surface">{featured.title}</h2>
-                <div className="flex items-center gap-sm text-on-surface-variant">
-                  <span className="material-symbols-outlined text-body-sm">calendar_today</span>
-                  <span className="font-body-sm text-body-sm">
-                    {featured.date}, {featured.time}
-                  </span>
-                </div>
-                <p className="font-body-sm text-on-surface-variant">{featured.location}</p>
-              </div>
-              <button
-                onClick={() =>
-                  rsvpdEvents.has(featured.id) ? cancelRsvp(featured.id) : rsvpEvent(featured.id)
-                }
-                className={`px-lg py-sm rounded-lg font-label-md text-label-md transition-colors shrink-0 ${
-                  rsvpdEvents.has(featured.id)
-                    ? 'bg-surface-container-high border border-outline-variant text-on-surface'
-                    : 'bg-primary text-on-primary hover:bg-primary-fixed'
-                }`}
-              >
-                {rsvpdEvents.has(featured.id) ? 'RSVP\'d ✓' : 'RSVP Now'}
-              </button>
-            </div>
-            <p className="font-body-sm text-on-surface-variant">{featured.description}</p>
-          </div>
-        </div>
-      )}
-
-      {rest.map(event => (
-        <div key={event.id} className="bg-surface rounded-xl border border-outline-variant p-md flex flex-col gap-md">
-          <div className="flex justify-between items-start">
-            <div className="flex-1 pr-4">
-              <h3 className="font-label-md text-label-md text-on-surface">{event.title}</h3>
-              <p className="font-body-sm text-body-sm text-on-surface-variant mt-xs">
-                {event.date}, {event.time} • {event.location}
-              </p>
-            </div>
-          </div>
-          <p className="font-body-sm text-on-surface-variant line-clamp-2">{event.description}</p>
-          <div className="flex gap-sm">
-            <button
-              onClick={() =>
-                rsvpdEvents.has(event.id) ? cancelRsvp(event.id) : rsvpEvent(event.id)
-              }
-              className={`flex-1 py-base border rounded-lg font-label-sm text-label-sm transition-colors ${
-                rsvpdEvents.has(event.id)
-                  ? 'bg-primary text-on-primary border-primary'
-                  : 'border-outline-variant text-on-surface hover:bg-surface-container-high'
-              }`}
-            >
-              {rsvpdEvents.has(event.id) ? 'RSVP\'d ✓' : 'RSVP'}
-            </button>
-            <button
-              onClick={() =>
-                interestedEvents.has(event.id) ? removeInterested(event.id) : markInterested(event.id)
-              }
-              className={`flex-1 py-base border rounded-lg font-label-sm text-label-sm transition-colors ${
-                interestedEvents.has(event.id)
-                  ? 'bg-primary-container text-on-primary-container border-primary-container'
-                  : 'border-outline-variant text-on-surface hover:bg-surface-container-high'
-              }`}
-            >
-              {interestedEvents.has(event.id) ? 'Interested ✓' : 'Interested'}
-            </button>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  return <EventsTab collegeId={collegeId} />;
 }

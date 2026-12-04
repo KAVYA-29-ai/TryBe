@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
 import { RightSidebar } from '../components/college/RightSidebar';
@@ -7,20 +7,44 @@ import { ClubsTab } from '../components/college/ClubsTab';
 import { EventsTab } from '../components/college/EventsTab';
 import { AboutTab } from '../components/college/AboutTab';
 import { DiscussionsTab } from '../components/college/DiscussionsTab';
-import { COLLEGES, PRIMARY_COLLEGE_ID } from '../data/colleges';
-import { PEOPLE } from '../data/people';
 import { useApp } from '../context/AppContext';
-import type { ConnectionStatus } from '../data/types';
+import type { College, ConnectionStatus } from '../data/types';
 import { Modal } from '../components/Modal';
+import { collegeService } from '../services/collegeService';
 
-const OTHER_COLLEGES = COLLEGES.filter(c => c.id !== PRIMARY_COLLEGE_ID);
+type CollegeEditForm = {
+  name: string;
+  description: string;
+  city: string;
+  state: string;
+  website: string;
+  establishedYear: string;
+  imageUrl: string;
+};
 
 export default function MyCollege() {
   const navigate = useNavigate();
-  const { connections, setConnectionStatus, showToast } = useApp();
+  const { connections, setConnectionStatus, showToast, userProfile } = useApp();
 
   const [view, setView] = useState<'overview' | 'dashboard'>('overview');
   const [activeTab, setActiveTab] = useState<'Feed' | 'Clubs' | 'Events' | 'About' | 'Discussions'>('Feed');
+  const [college, setCollege] = useState<College | null>(null);
+  const [otherColleges, setOtherColleges] = useState<College[]>([]);
+  const [isLoadingCollege, setIsLoadingCollege] = useState(true);
+  const [collegeLoadError, setCollegeLoadError] = useState('');
+  const [canEditCollege, setCanEditCollege] = useState(false);
+  const [showEditCollege, setShowEditCollege] = useState(false);
+  const [isSavingCollege, setIsSavingCollege] = useState(false);
+  const [collegeEditError, setCollegeEditError] = useState('');
+  const [collegeEditForm, setCollegeEditForm] = useState<CollegeEditForm>({
+    name: '',
+    description: '',
+    city: '',
+    state: '',
+    website: '',
+    establishedYear: '',
+    imageUrl: '',
+  });
 
   // Modals state
   const [showDirectory, setShowDirectory] = useState(false);
@@ -30,20 +54,97 @@ export default function MyCollege() {
 
   const tabs = ['Feed', 'Clubs', 'Events', 'About', 'Discussions'] as const;
 
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      collegeService.getMyCollege(userProfile.collegeId),
+      collegeService.getColleges(userProfile.collegeId),
+    ]).then(async ([myCollege, colleges]) => {
+      if (!active) return;
+      setCollege(myCollege);
+      setOtherColleges(colleges.filter(item => item.id !== myCollege?.id));
+      if (myCollege) setCanEditCollege((await collegeService.getMyRole(myCollege.id)) === 'admin');
+    }).catch(error => {
+      if (active) setCollegeLoadError(error instanceof Error ? error.message : 'Unable to load your college.');
+    }).finally(() => {
+      if (active) setIsLoadingCollege(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [userProfile.collegeId]);
+
   const handleCopyInvite = () => {
-    const inviteUrl = `${window.location.origin}/college/gla-university?invite=gla2026`;
+    if (!college) return;
+    const inviteUrl = `${window.location.origin}/college/${college.id}`;
     navigator.clipboard?.writeText(inviteUrl);
     setCopiedLink(true);
-    showToast('GLA University invite link copied to clipboard!');
+    showToast(`${college.name} invite link copied to clipboard!`);
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
-  const filteredDirectoryPeople = PEOPLE.filter(p =>
-    p.collegeId === PRIMARY_COLLEGE_ID &&
-    (p.name.toLowerCase().includes(directorySearch.toLowerCase()) ||
-      p.role.toLowerCase().includes(directorySearch.toLowerCase()) ||
-      p.skills.some(s => s.toLowerCase().includes(directorySearch.toLowerCase())))
-  );
+  const openCollegeEditor = () => {
+    setCollegeEditError('');
+    setCollegeEditForm({
+      name: college.name,
+      description: college.about,
+      city: college.city,
+      state: college.state,
+      website: college.website || '',
+      establishedYear: college.establishedYear?.toString() || '',
+      imageUrl: college.image === '/logo.png' ? '' : college.image,
+    });
+    setShowEditCollege(true);
+  };
+
+  const saveCollege = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const establishedYear = collegeEditForm.establishedYear ? Number(collegeEditForm.establishedYear) : null;
+    if (establishedYear !== null && (!Number.isInteger(establishedYear) || establishedYear < 1000 || establishedYear > new Date().getFullYear() + 10)) {
+      setCollegeEditError('Enter a valid establishment year.');
+      return;
+    }
+
+    setIsSavingCollege(true);
+    setCollegeEditError('');
+    try {
+      const updatedCollege = await collegeService.updateCollege(college.id, {
+        name: collegeEditForm.name.trim(),
+        description: collegeEditForm.description.trim() || null,
+        location_city: collegeEditForm.city.trim() || null,
+        location_state: collegeEditForm.state.trim() || null,
+        website: collegeEditForm.website.trim() || null,
+        established_year: establishedYear,
+        image_url: collegeEditForm.imageUrl.trim() || null,
+        cover_image_url: collegeEditForm.imageUrl.trim() || null,
+      }, userProfile.collegeId);
+      setCollege(updatedCollege);
+      setShowEditCollege(false);
+      showToast(`${updatedCollege.name} details updated.`);
+    } catch (error) {
+      setCollegeEditError(error instanceof Error ? error.message : 'Unable to update college details.');
+    } finally {
+      setIsSavingCollege(false);
+    }
+  };
+
+  if (isLoadingCollege) {
+    return <div className="flex-1 py-12 text-center text-on-surface-variant">Loading your college...</div>;
+  }
+
+  if (collegeLoadError) {
+    return <div role="alert" className="flex-1 py-12 text-center text-error">{collegeLoadError}</div>;
+  }
+
+  if (!college) {
+    return (
+      <div className="flex-1 py-12 text-center">
+        <p className="text-on-surface-variant mb-md">Your account is not associated with a college yet.</p>
+        <button onClick={() => navigate('/discover')} className="text-primary hover:underline">Discover colleges</button>
+      </div>
+    );
+  }
 
   if (view === 'overview') {
     return (
@@ -57,7 +158,7 @@ export default function MyCollege() {
                 className="absolute inset-0 bg-cover bg-center transition-transform duration-700 group-hover:scale-105"
                 style={{
                   backgroundImage:
-                    "url('https://lh3.googleusercontent.com/aida-public/AB6AXuBGxytKOaHObzqo9XfI7c2kw2SgDayFpE5scvrXJFd_ir6J0zUkbngQXVPmovaGG9ec-LPRFuCu3rwf_mff3HXDK4hkkSbBzJR29yR2h2uJkAMHKtpf3skUNU4HZSSdogHOQJm8WAYrB4b2XGVoH65K3_U5wpeOBOfzstEES9U4fOEy5PNZ-d0eZ7VEhQRxvOG0o7b14EeXRcgYPzyEYbHMdwfvVIaMImyncySiaSpJuUJS4XGcJL0x')",
+                    `url('${college.image}')`,
                 }}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-surface-dim via-surface-dim/80 to-transparent" />
@@ -69,24 +170,26 @@ export default function MyCollege() {
                         school
                       </span>
                     </div>
-                    <span className="px-sm py-base bg-secondary-container/50 text-on-secondary-container font-label-sm text-label-sm rounded-full border border-primary-container backdrop-blur-md">
-                      Verified Primary
-                    </span>
+                    {college.isPrimary && (
+                      <span className="px-sm py-base bg-secondary-container/50 text-on-secondary-container font-label-sm text-label-sm rounded-full border border-primary-container backdrop-blur-md">
+                        Primary
+                      </span>
+                    )}
                   </div>
-                  <h2 className="font-headline-xl text-headline-xl text-on-surface mb-xs drop-shadow-lg">GLA University</h2>
+                  <h2 className="font-headline-xl text-headline-xl text-on-surface mb-xs drop-shadow-lg">{college.name}</h2>
                   <p className="font-body-lg text-body-lg text-on-surface-variant flex items-center gap-xs">
                     <span className="material-symbols-outlined text-[18px]">location_on</span>
-                    Mathura, Uttar Pradesh
+                    {college.location || 'Location not listed'}
                   </p>
                 </div>
                 <div className="flex flex-col gap-sm">
                   <div className="flex gap-md bg-surface/40 backdrop-blur-md p-sm rounded-lg border border-outline-variant">
                     <div className="text-center px-sm border-r border-outline-variant">
-                      <div className="font-headline-md text-headline-md text-primary">15k+</div>
+                      <div className="font-headline-md text-headline-md text-primary">{college.students}</div>
                       <div className="font-label-sm text-label-sm text-on-surface-variant">Students</div>
                     </div>
                     <div className="text-center px-sm">
-                      <div className="font-headline-md text-headline-md text-primary">45</div>
+                      <div className="font-headline-md text-headline-md text-primary">{college.activeClubs}</div>
                       <div className="font-label-sm text-label-sm text-on-surface-variant">Active Clubs</div>
                     </div>
                   </div>
@@ -118,29 +221,29 @@ export default function MyCollege() {
               </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-md">
-              {OTHER_COLLEGES.map(college => (
+              {otherColleges.map(otherCollege => (
                 <div
-                  key={college.id}
+                  key={otherCollege.id}
                   className="bg-surface rounded-xl border border-outline-variant overflow-hidden hover:border-primary-container transition-colors duration-300 group"
                 >
                   <div className="h-32 w-full relative overflow-hidden">
                     <div
                       className="absolute inset-0 bg-cover bg-center transition-transform duration-500 group-hover:scale-110"
-                      style={{ backgroundImage: `url('${college.image}')` }}
+                      style={{ backgroundImage: `url('${otherCollege.image}')` }}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-surface to-transparent" />
                   </div>
                   <div className="p-md relative">
                     <div className="absolute -top-10 right-md w-12 h-12 bg-surface rounded-lg border border-outline-variant flex items-center justify-center shadow-lg">
-                      <span className="material-symbols-outlined text-secondary">{college.icon}</span>
+                      <span className="material-symbols-outlined text-secondary">{otherCollege.icon}</span>
                     </div>
-                    <h3 className="font-headline-md text-headline-md text-on-surface mb-xs">{college.name}</h3>
+                    <h3 className="font-headline-md text-headline-md text-on-surface mb-xs">{otherCollege.name}</h3>
                     <p className="font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs mb-md">
                       <span className="material-symbols-outlined text-[16px]">location_on</span>
-                      {college.location}
+                      {otherCollege.location}
                     </p>
                     <button
-                      onClick={() => navigate(`/college/${college.id}`)}
+                      onClick={() => navigate(`/college/${otherCollege.id}`)}
                       className="w-full bg-transparent border border-outline-variant text-on-surface font-label-md text-label-md py-sm rounded-lg hover:bg-surface-container-high transition-colors active:scale-95 cursor-pointer"
                     >
                       Explore
@@ -172,20 +275,32 @@ export default function MyCollege() {
             <div className="flex flex-col gap-xs">
               <div className="flex items-center gap-sm">
                 <h1 className="font-headline-lg-mobile md:font-headline-lg text-headline-lg-mobile md:text-headline-lg text-on-surface">
-                  GLA University
+                  {college.name}
                 </h1>
-                <span className="px-sm py-base bg-secondary-container text-on-secondary-container rounded-full font-label-sm text-label-sm flex items-center gap-base border border-on-secondary-fixed-variant">
+                {college.isPrimary && <span className="px-sm py-base bg-secondary-container text-on-secondary-container rounded-full font-label-sm text-label-sm flex items-center gap-base border border-on-secondary-fixed-variant">
                   <span className="material-symbols-outlined text-[14px]" style={{ fontVariationSettings: '"FILL" 1' }}>
                     verified
                   </span>
                   Primary
-                </span>
+                </span>}
               </div>
-              <p className="font-body-md text-body-md text-on-surface-variant">Mathura, Uttar Pradesh • 15K+ Students</p>
+              <p className="font-body-md text-body-md text-on-surface-variant">
+                {[college.location, `${college.students} Students`].filter(Boolean).join(' • ')}
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-sm">
+            {canEditCollege && (
+              <button
+                type="button"
+                onClick={openCollegeEditor}
+                className="px-md py-sm bg-surface-variant text-on-surface rounded-lg font-label-md border border-outline-variant hover:bg-surface-container-high transition-colors flex items-center gap-xs"
+              >
+                <span className="material-symbols-outlined text-[18px]">edit</span>
+                Edit college
+              </button>
+            )}
             <button
               onClick={() => setShowDirectory(true)}
               className="px-md py-sm bg-surface-variant text-on-surface rounded-lg font-label-md text-label-md border border-outline-variant hover:bg-surface-container-high transition-colors flex items-center gap-xs cursor-pointer"
@@ -232,15 +347,15 @@ export default function MyCollege() {
               transition={{ duration: 0.2 }}
               className="flex-1 flex w-full"
             >
-              {activeTab === 'Feed' && <FeedTab />}
-              {activeTab === 'Clubs' && <ClubsTab />}
-              {activeTab === 'Events' && <EventsTab />}
-              {activeTab === 'About' && <AboutTab />}
+              {activeTab === 'Feed' && <FeedTab collegeId={college.id} />}
+              {activeTab === 'Clubs' && <ClubsTab collegeId={college.id} />}
+              {activeTab === 'Events' && <EventsTab collegeId={college.id} />}
+              {activeTab === 'About' && <AboutTab college={college} />}
               {activeTab === 'Discussions' && <DiscussionsTab />}
             </motion.div>
           </AnimatePresence>
 
-          {activeTab !== 'Discussions' && <RightSidebar />}
+          {activeTab !== 'Discussions' && <RightSidebar collegeId={college.id} collegeName={college.name} />}
         </div>
       </div>
 
@@ -252,7 +367,7 @@ export default function MyCollege() {
           setDirectorySearch('');
         }}
         size="xl"
-        ariaLabel="GLA University Directory"
+        ariaLabel={`${college.name} Directory`}
       >
         <div className="w-full -m-lg">
           {/* Directory Header */}
@@ -263,7 +378,7 @@ export default function MyCollege() {
                   Directory
                 </h2>
                 <p className="font-body-sm text-on-surface-variant mt-xs">
-                  GLA University
+                  {college.name}
                 </p>
               </div>
 
@@ -317,7 +432,7 @@ export default function MyCollege() {
                       Academic Departments
                     </h3>
                     <p className="font-body-sm text-on-surface-variant">
-                      Explore academic areas at GLA
+                      Explore academic areas at {college.name}
                     </p>
                   </div>
                 </div>
@@ -463,7 +578,7 @@ export default function MyCollege() {
                 <button
                   onClick={() =>
                     window.open(
-                      'https://www.google.com/maps/search/GLA+University+Mathura',
+                      `https://www.google.com/maps/search/${encodeURIComponent(`${college.name} ${college.location}`)}`,
                       '_blank',
                       'noopener,noreferrer'
                     )
@@ -541,26 +656,85 @@ export default function MyCollege() {
         </div>
       </Modal>
 
+      <Modal
+        isOpen={showEditCollege}
+        onClose={() => setShowEditCollege(false)}
+        title={`Edit ${college.name}`}
+        subtitle="Update the public details shown to students."
+        size="lg"
+        icon="edit"
+        iconVariant="primary"
+      >
+        <form onSubmit={saveCollege} className="w-full flex flex-col gap-md">
+          {collegeEditError && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{collegeEditError}</p>}
+          <label className="font-label-sm text-on-surface">
+            College name
+            <input
+              className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface"
+              value={collegeEditForm.name}
+              onChange={event => setCollegeEditForm({ ...collegeEditForm, name: event.target.value })}
+              required
+              minLength={2}
+              maxLength={150}
+            />
+          </label>
+          <label className="font-label-sm text-on-surface">
+            Description
+            <textarea
+              className="mt-xs w-full min-h-24 rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface"
+              value={collegeEditForm.description}
+              onChange={event => setCollegeEditForm({ ...collegeEditForm, description: event.target.value })}
+              maxLength={5000}
+            />
+          </label>
+          <div className="grid gap-md sm:grid-cols-2">
+            <label className="font-label-sm text-on-surface">
+              City
+              <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={collegeEditForm.city} onChange={event => setCollegeEditForm({ ...collegeEditForm, city: event.target.value })} maxLength={100} />
+            </label>
+            <label className="font-label-sm text-on-surface">
+              State
+              <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={collegeEditForm.state} onChange={event => setCollegeEditForm({ ...collegeEditForm, state: event.target.value })} maxLength={100} />
+            </label>
+            <label className="font-label-sm text-on-surface">
+              Website
+              <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="url" value={collegeEditForm.website} onChange={event => setCollegeEditForm({ ...collegeEditForm, website: event.target.value })} />
+            </label>
+            <label className="font-label-sm text-on-surface">
+              Established year
+              <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="number" min={1000} max={new Date().getFullYear() + 10} value={collegeEditForm.establishedYear} onChange={event => setCollegeEditForm({ ...collegeEditForm, establishedYear: event.target.value })} />
+            </label>
+          </div>
+          <label className="font-label-sm text-on-surface">
+            Cover image URL
+            <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" type="url" value={collegeEditForm.imageUrl} onChange={event => setCollegeEditForm({ ...collegeEditForm, imageUrl: event.target.value })} />
+          </label>
+          <button type="submit" disabled={isSavingCollege} className="self-start rounded-lg bg-primary px-lg py-sm font-label-md text-on-primary disabled:opacity-60">
+            {isSavingCollege ? 'Saving...' : 'Save college'}
+          </button>
+        </form>
+      </Modal>
+
       {/* Invite Modal */}
       <Modal
         isOpen={showInvite}
         onClose={() => setShowInvite(false)}
         title="Invite Students"
-        subtitle="Share this unique invite link with peers at GLA University."
+        subtitle={`Share this unique invite link with peers at ${college.name}.`}
         size="md"
         icon="person_add"
         iconVariant="primary"
       >
         <div className="flex flex-col gap-md w-full">
           <p className="font-body-sm text-on-surface-variant leading-relaxed">
-            Anyone with this link can join the GLA University campus community on TRYBE and connect with students.
+            Anyone with this link can join the {college.name} campus community on TRYBE and connect with students.
           </p>
 
           <div className="flex items-center gap-sm bg-surface-container-low border border-outline-variant rounded-lg p-sm w-full">
             <input
               type="text"
               readOnly
-              value={`${window.location.origin}/college/gla-university?invite=gla2026`}
+              value={`${window.location.origin}/college/${college.id}`}
               className="flex-1 bg-transparent border-none text-body-sm text-on-surface focus:outline-none truncate min-w-0"
             />
             <button

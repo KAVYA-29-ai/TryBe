@@ -1,10 +1,16 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { getClubById } from '../data/clubs';
-import { getEventsByClub } from '../data/events';
 import { useApp } from '../context/AppContext';
-import type { Post, Comment } from '../data/types';
+import { supabase } from '../lib/supabase';
+import type { Post, Comment, Event } from '../data/types';
+import type { Club } from '../data/types';
+import { clubService, mapClubRow } from '../services/clubService';
+import { collegeService } from '../services/collegeService';
+import { eventService } from '../services/eventService';
+import { AdminEventForm } from '../components/college/AdminEventForm';
+import { Modal } from '../components/Modal';
+import type { ClubMemberRole } from '../types/database';
 
 const CURRENT_USER_AVATAR =
   'https://lh3.googleusercontent.com/aida-public/AB6AXuALGkZg4umnZu-tLOdOYdz0Vnj_OQIO0WmriQJX0_RE30b2Y4w--HOkOne1Y1BmYb3ihB2ex_VUfC0uiboeT3w4POkPSKt3FRyzPQmvGv7ZDPohfY6-KmdOv01SmAeZTvw2vowFicPX7KG_RnaFOhlQEOdu8ArQUo7SUNZGSiX0CsDimvZRnhOkEyJUSZl2Ol5TjPXtrAqbB7Ja_InLmdqZ9j8D3OonDOzHTNLO-8Y5pAdykQ0WGs2z';
@@ -24,25 +30,22 @@ function timeAgo(iso: string): string {
 export default function ClubDashboard() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-
-  const club = getClubById(id ?? '');
-
-  if (!club) {
-    return (
-      <div className="flex-1 flex items-center justify-center flex-col gap-md text-on-surface-variant p-xl">
-        <span className="material-symbols-outlined text-5xl">group_off</span>
-        <h2 className="font-headline-md text-on-surface">Club not found</h2>
-        <p className="font-body-md">The club &ldquo;{id}&rdquo; does not exist.</p>
-        <button
-          onClick={() => navigate('/clubs')}
-          className="mt-md px-lg py-sm bg-primary text-on-primary rounded-lg font-label-md hover:opacity-90 transition-colors"
-        >
-          Back to Clubs
-        </button>
-      </div>
-    );
-  }
-
+  const [club, setClub] = useState<Club | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [activeTab, setActiveTab] = useState<Tab>('feed');
+  const [clubRole, setClubRole] = useState<ClubMemberRole | null>(null);
+  const [isCollegeAdmin, setIsCollegeAdmin] = useState(false);
+  const [isEditingClub, setIsEditingClub] = useState(false);
+  const [isSavingClub, setIsSavingClub] = useState(false);
+  const [clubEditError, setClubEditError] = useState('');
+  const [clubEventCount, setClubEventCount] = useState(0);
+  const [editClubForm, setEditClubForm] = useState({
+    name: '',
+    category: '',
+    description: '',
+    joinPolicy: 'open' as 'open' | 'approval' | 'invite',
+  });
   const {
     joinedClubs,
     joinClub,
@@ -61,11 +64,101 @@ export default function ClubDashboard() {
     cancelRsvp,
     markInterested,
     removeInterested,
+    showToast,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<Tab>('feed');
+  useEffect(() => {
+    let active = true;
+    setClub(null);
+    setLoadError('');
+    setIsLoading(true);
+    if (!id) {
+      setLoadError('Club not found.');
+      setIsLoading(false);
+      return;
+    }
+
+    clubService.getClubById(id)
+      .then(async row => {
+        const [myClubRole, myCollegeRole, events] = await Promise.all([
+          clubService.getMyRole(id),
+          row.college_id ? collegeService.getMyRole(row.college_id) : Promise.resolve(null),
+          eventService.getUpcomingEvents({ clubId: id }),
+        ]);
+        if (!active) return;
+        setClub(mapClubRow(row));
+        setClubRole(myClubRole as ClubMemberRole | null);
+        setIsCollegeAdmin(myCollegeRole === 'admin');
+        setClubEventCount(events.length);
+      })
+      .catch(error => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load this club.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  if (isLoading) {
+    return <div className="flex-1 flex items-center justify-center text-on-surface-variant">Loading club...</div>;
+  }
+
+  if (!club) {
+    return (
+      <div className="flex-1 flex items-center justify-center flex-col gap-md text-on-surface-variant p-xl">
+        <span className="material-symbols-outlined text-5xl">group_off</span>
+        <h2 className="font-headline-md text-on-surface">Club not found</h2>
+        <p className="font-body-md">{loadError || `The club "${id}" does not exist.`}</p>
+        <button
+          onClick={() => navigate('/clubs')}
+          className="mt-md px-lg py-sm bg-primary text-on-primary rounded-lg font-label-md hover:opacity-90 transition-colors"
+        >
+          Back to Clubs
+        </button>
+      </div>
+    );
+  }
+
   const joined = joinedClubs.has(club.id);
   const memberCount = getClubMemberCount(club.id, club.members);
+  const canManageClub = clubRole === 'owner' || clubRole === 'president' || clubRole === 'admin' || isCollegeAdmin;
+
+  const openClubEditor = () => {
+    setClubEditError('');
+    setEditClubForm({
+      name: club.title,
+      category: club.category,
+      description: club.description,
+      joinPolicy: club.joinPolicy || 'open',
+    });
+    setIsEditingClub(true);
+  };
+
+  const saveClub = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsSavingClub(true);
+    setClubEditError('');
+    try {
+      const updated = await clubService.updateClub(club.id, {
+        name: editClubForm.name.trim(),
+        short_description: editClubForm.description.trim().slice(0, 200) || null,
+        description: editClubForm.description.trim() || null,
+        category: editClubForm.category.trim() || null,
+        join_policy: editClubForm.joinPolicy,
+      });
+      setClub(mapClubRow(updated));
+      setIsEditingClub(false);
+      showToast(`${editClubForm.name.trim()} details updated.`);
+    } catch (error) {
+      setClubEditError(error instanceof Error ? error.message : 'Unable to update club details.');
+    } finally {
+      setIsSavingClub(false);
+    }
+  };
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -94,6 +187,16 @@ export default function ClubDashboard() {
               </div>
             </div>
             <div className="flex items-center gap-sm">
+              {canManageClub && (
+                <button
+                  type="button"
+                  onClick={openClubEditor}
+                  className="px-md py-sm bg-surface-container border border-outline-variant rounded-lg text-on-surface font-label-md hover:bg-surface-container-high transition-colors flex items-center gap-xs"
+                >
+                  <span className="material-symbols-outlined text-[18px]">edit</span>
+                  Edit club
+                </button>
+              )}
               <Link
                 to={`/college/${club.collegeId}`}
                 className="px-md py-sm bg-surface-container border border-outline-variant rounded-lg text-on-surface font-label-md hover:bg-surface-container-high transition-colors text-sm"
@@ -160,11 +263,14 @@ export default function ClubDashboard() {
                 )}
                 {activeTab === 'discussions' && <ClubDiscussionsTab clubTitle={club.title} />}
                 {activeTab === 'members' && (
-                  <ClubMembersTab club={club} memberCount={memberCount} />
+                  <ClubMembersTab club={club} memberCount={memberCount} canManageMembers={canManageClub} onRoleChanged={setClubRole} />
                 )}
                 {activeTab === 'events' && (
                   <ClubEventsTab
                     clubId={club.id}
+                    collegeId={club.collegeId}
+                    canCreateEvents={canManageClub}
+                    onEventsChanged={setClubEventCount}
                     rsvpdEvents={rsvpdEvents}
                     interestedEvents={interestedEvents}
                     onRsvp={rsvpEvent}
@@ -204,7 +310,7 @@ export default function ClubDashboard() {
                   <span className="font-label-sm text-on-surface-variant text-[11px]">Members</span>
                 </div>
                 <div className="flex flex-col items-center">
-                  <span className="font-headline-md text-primary">{getEventsByClub(club.id).length}</span>
+                  <span className="font-headline-md text-primary">{clubEventCount}</span>
                   <span className="font-label-sm text-on-surface-variant text-[11px]">Events</span>
                 </div>
               </div>
@@ -212,6 +318,45 @@ export default function ClubDashboard() {
           </aside>
         </div>
       </div>
+      <Modal
+        isOpen={isEditingClub}
+        onClose={() => setIsEditingClub(false)}
+        title={`Edit ${club.title}`}
+        subtitle="Update the club details shown to members."
+        size="md"
+        icon="edit"
+        iconVariant="primary"
+      >
+        <form onSubmit={saveClub} className="w-full flex flex-col gap-md">
+          {clubEditError && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{clubEditError}</p>}
+          <label className="font-label-sm text-on-surface">
+            Club name
+            <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={editClubForm.name} onChange={event => setEditClubForm({ ...editClubForm, name: event.target.value })} required minLength={2} maxLength={100} />
+          </label>
+          <label className="font-label-sm text-on-surface">
+            Category
+            <input className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={editClubForm.category} onChange={event => setEditClubForm({ ...editClubForm, category: event.target.value })} maxLength={80} />
+          </label>
+          <label className="font-label-sm text-on-surface">
+            Description
+            <textarea className="mt-xs w-full min-h-24 rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={editClubForm.description} onChange={event => setEditClubForm({ ...editClubForm, description: event.target.value })} maxLength={2000} />
+          </label>
+          <label className="font-label-sm text-on-surface">
+            Membership
+            <select className="mt-xs w-full rounded-lg border border-outline-variant bg-surface px-md py-sm text-on-surface" value={editClubForm.joinPolicy} onChange={event => {
+              const value = event.target.value;
+              if (value === 'open' || value === 'approval' || value === 'invite') setEditClubForm({ ...editClubForm, joinPolicy: value });
+            }}>
+              <option value="open">Open to join</option>
+              <option value="approval">Requires approval</option>
+              <option value="invite">Invite only</option>
+            </select>
+          </label>
+          <button type="submit" disabled={isSavingClub} className="self-start rounded-lg bg-primary px-lg py-sm font-label-md text-on-primary disabled:opacity-60">
+            {isSavingClub ? 'Saving...' : 'Save club'}
+          </button>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -433,7 +578,84 @@ function ClubDiscussionsTab({ clubTitle }: { clubTitle: string }) {
 
 // ── Club Members Tab ───────────────────────────────────────────
 
-function ClubMembersTab({ club, memberCount }: { club: NonNullable<ReturnType<typeof getClubById>>; memberCount: number }) {
+type ClubAdminMember = {
+  user_id: string;
+  role: ClubMemberRole;
+  joined_at: string;
+  profile: {
+    username: string;
+    display_name: string;
+    avatar_url: string | null;
+  } | {
+    username: string;
+    display_name: string;
+    avatar_url: string | null;
+  }[] | null;
+};
+
+function ClubMembersTab({
+  club,
+  memberCount,
+  canManageMembers,
+  onRoleChanged,
+}: {
+  club: Club;
+  memberCount: number;
+  canManageMembers: boolean;
+  onRoleChanged: (role: ClubMemberRole | null) => void;
+}) {
+  const { showToast } = useApp();
+  const [members, setMembers] = useState<ClubAdminMember[]>([]);
+  const [currentUserId, setCurrentUserId] = useState('');
+  const [loadingMembers, setLoadingMembers] = useState(true);
+  const [busyUserId, setBusyUserId] = useState('');
+  const [memberError, setMemberError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([clubService.getMembers(club.id), supabase.auth.getUser()])
+      .then(([rows, userResult]) => {
+        if (userResult.error) throw userResult.error;
+        if (!active) return;
+        setMembers(rows as unknown as ClubAdminMember[]);
+        setCurrentUserId(userResult.data.user?.id || '');
+      })
+      .catch(error => {
+        if (active) setMemberError(error instanceof Error ? error.message : 'Unable to load club members.');
+      })
+      .finally(() => {
+        if (active) setLoadingMembers(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [club.id]);
+
+  const updateRole = async (member: ClubAdminMember, role: ClubMemberRole) => {
+    if (member.role === role) return;
+    const profile = Array.isArray(member.profile) ? member.profile[0] : member.profile;
+    const name = profile?.display_name || profile?.username || 'this member';
+    const confirmation = role === 'admin'
+      ? `Make ${name} a club admin? They will be able to edit club details and manage events.`
+      : member.role === 'admin'
+        ? `Remove club admin privileges from ${name}?`
+        : null;
+    if (confirmation && !window.confirm(confirmation)) return;
+
+    setBusyUserId(member.user_id);
+    setMemberError('');
+    try {
+      await clubService.updateClubRole(club.id, member.user_id, role);
+      setMembers(current => current.map(item => item.user_id === member.user_id ? { ...item, role } : item));
+      if (member.user_id === currentUserId) onRoleChanged(role);
+      showToast(`${name}'s club role is now ${role}.`);
+    } catch (error) {
+      setMemberError(error instanceof Error ? error.message : 'Unable to update club role.');
+    } finally {
+      setBusyUserId('');
+    }
+  };
+
   return (
     <div className="flex flex-col gap-lg">
       <div>
@@ -457,6 +679,63 @@ function ClubMembersTab({ club, memberCount }: { club: NonNullable<ReturnType<ty
           {memberCount.toLocaleString()} total members in {club.title}. Join to connect with them.
         </p>
       </div>
+      <section className="rounded-xl border border-outline-variant bg-surface overflow-hidden">
+        <header className="border-b border-outline-variant p-md">
+          <h3 className="font-headline-sm text-on-surface">Club members</h3>
+          <p className="mt-xs font-body-sm text-on-surface-variant">
+            {canManageMembers ? 'Assign or remove club admin privileges.' : 'Club admins manage member roles.'}
+          </p>
+        </header>
+        {memberError && <p role="alert" className="m-md rounded-lg bg-error-container/30 p-md text-error">{memberError}</p>}
+        {loadingMembers ? (
+          <p className="p-md text-on-surface-variant">Loading members...</p>
+        ) : members.length === 0 ? (
+          <p className="p-md text-on-surface-variant">No club members yet.</p>
+        ) : (
+          <div className="divide-y divide-outline-variant">
+            {members.map(member => {
+              const profile = Array.isArray(member.profile) ? member.profile[0] : member.profile;
+              const name = profile?.display_name || profile?.username || 'Student';
+              const fixedRole = member.role === 'owner' || member.role === 'president';
+              return (
+                <article key={member.user_id} className="flex flex-col gap-sm p-md sm:flex-row sm:items-center">
+                  {profile?.avatar_url ? (
+                    <img src={profile.avatar_url} alt="" className="h-10 w-10 rounded-full object-cover" />
+                  ) : (
+                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary-container font-label-md text-on-primary-container">
+                      {name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-label-md text-on-surface">{name}</p>
+                    <p className="font-body-sm text-on-surface-variant">@{profile?.username || 'unknown'}</p>
+                  </div>
+                  {canManageMembers && !fixedRole ? (
+                    <select
+                      aria-label={`Club role for ${name}`}
+                      value={member.role}
+                      disabled={busyUserId === member.user_id}
+                      onChange={event => {
+                        const role = event.target.value as ClubMemberRole;
+                        if (role === 'member' || role === 'moderator' || role === 'admin') void updateRole(member, role);
+                      }}
+                      className="rounded-lg border border-outline-variant bg-surface px-md py-sm capitalize text-on-surface disabled:opacity-50"
+                    >
+                      <option value="member">Member</option>
+                      <option value="moderator">Moderator</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  ) : (
+                    <span className="rounded-full border border-primary/20 bg-primary/10 px-md py-sm font-label-sm capitalize text-primary">
+                      {member.role}
+                    </span>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -465,6 +744,9 @@ function ClubMembersTab({ club, memberCount }: { club: NonNullable<ReturnType<ty
 
 interface ClubEventsTabProps {
   clubId: string;
+  collegeId: string;
+  canCreateEvents: boolean;
+  onEventsChanged: (count: number) => void;
   rsvpdEvents: Set<string>;
   interestedEvents: Set<string>;
   onRsvp: (id: string) => void;
@@ -473,21 +755,58 @@ interface ClubEventsTabProps {
   onRemoveInterested: (id: string) => void;
 }
 
-function ClubEventsTab({ clubId, rsvpdEvents, interestedEvents, onRsvp, onCancelRsvp, onInterested, onRemoveInterested }: ClubEventsTabProps) {
-  const events = getEventsByClub(clubId);
+function ClubEventsTab({
+  clubId,
+  collegeId,
+  canCreateEvents,
+  onEventsChanged,
+  rsvpdEvents,
+  interestedEvents,
+  onRsvp,
+  onCancelRsvp,
+  onInterested,
+  onRemoveInterested,
+}: ClubEventsTabProps) {
+  const [events, setEvents] = useState<Event[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
-  if (events.length === 0) {
-    return (
-      <div className="text-center py-12 text-on-surface-variant">
-        <span className="material-symbols-outlined text-4xl mb-4 block">event_busy</span>
-        <p className="font-body-md">No events scheduled for this club yet.</p>
-      </div>
-    );
-  }
+  const loadEvents = async () => {
+    try {
+      const rows = await eventService.getUpcomingEvents({ clubId });
+      setEvents(rows);
+      onEventsChanged(rows.length);
+      setLoadError('');
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load club events.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setIsLoading(true);
+    void loadEvents();
+  }, [clubId]);
 
   return (
     <div className="flex flex-col gap-md">
-      {events.map(event => (
+      {canCreateEvents && collegeId && (
+        <AdminEventForm
+          collegeId={collegeId}
+          clubId={clubId}
+          onCreated={loadEvents}
+        />
+      )}
+      {loadError && <p role="alert" className="rounded-lg bg-error-container/30 p-md text-error">{loadError}</p>}
+      {isLoading ? (
+        <p className="py-xl text-center text-on-surface-variant">Loading club events...</p>
+      ) : events.length === 0 ? (
+        <div className="text-center py-12 text-on-surface-variant">
+          <span className="material-symbols-outlined text-4xl mb-4 block">event_busy</span>
+          <p className="font-body-md">No events scheduled for this club yet.</p>
+        </div>
+      ) : events.map(event => (
         <div key={event.id} className="bg-surface border border-outline-variant rounded-xl p-md flex flex-col gap-md">
           {event.image && (
             <div className="h-40 rounded-lg overflow-hidden">

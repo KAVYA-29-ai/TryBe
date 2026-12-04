@@ -33,7 +33,7 @@ export default function CareerReadiness() {
   const { analysis, role } = snapshot;
 
   const local = explainSkillGapLocally(snapshot);
-  const sig = signatureOf('gap', role?.id, analysis?.readiness, analysis?.items.map(i => [i.skill, i.level]));
+  const sig = signatureOf('gap', snapshot);
   const { outcome, loading, retry } = useAiOutcome({
     enabled: Boolean(analysis),
     signature: sig,

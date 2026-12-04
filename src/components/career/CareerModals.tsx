@@ -215,7 +215,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
     setCertSkills('');
   };
 
-  const save = () => {
+  const save = async () => {
     const ratings: Record<string, number> = {};
     for (const s of rated) if (d.ratings[s] !== undefined) ratings[s] = d.ratings[s];
     const career: CareerProfile = {
@@ -231,7 +231,8 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
       opportunityPreferences: { workMode: d.workMode },
       certifications: d.certs,
     };
-    updateUserProfile({ skills: d.skills, career }, true);
+    const saved = await updateUserProfile({ skills: d.skills, career }, true);
+    if (!saved) return;
     showToast(d.targetRole ? 'Career profile saved. Your roadmap and matches are updating.' : 'Career profile saved.');
     onClose();
   };

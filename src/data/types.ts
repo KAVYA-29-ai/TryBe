@@ -2,19 +2,22 @@
 // Core Domain Types for TRYBE
 // ─────────────────────────────────────────
 
-export type ConnectionStatus = 'none' | 'pending' | 'connected';
+export type ConnectionStatus = 'none' | 'pending' | 'incoming' | 'connected';
 
 export type PostCategory = 'Campus Gossip' | 'Memes' | 'Ask Help' | 'Photos' | 'Videos' | 'General' | 'Hot Takes' | 'Team Finding' | 'Projects' | 'Careers';
 
 export interface Notification {
   id: string;
-  type: 'connection_request' | 'connection_accept' | 'post_like' | 'post_comment' | 'club_join' | 'event_rsvp';
+  type: string;
   title: string;
   message: string;
   timestamp: string;
   read: boolean;
   avatar?: string;
   link?: string;
+  actorId?: string;
+  entityType?: string;
+  entityId?: string;
 }
 
 export interface Person {
@@ -43,6 +46,7 @@ export interface Club {
   isTrending?: boolean;
   president?: string;
   about?: string;
+  joinPolicy?: 'open' | 'approval' | 'invite';
 }
 
 export interface Event {
@@ -74,6 +78,8 @@ export interface College {
   isPrimary: boolean;
   about: string;
   facilities: string[];
+  website?: string;
+  establishedYear?: number;
 }
 
 export interface Project {
