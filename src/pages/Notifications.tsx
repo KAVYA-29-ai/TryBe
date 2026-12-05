@@ -183,7 +183,7 @@ export default function Notifications() {
 
                                     {notification.type === 'message_received' && notification.actorId && (
                                         <Link
-                                            to={`/messages?userId=${encodeURIComponent(notification.actorId)}`}
+                                            to={`/messages?userId=${encodeURIComponent(notification.actorId)}&conversationId=${encodeURIComponent(notification.entityId || '')}`}
                                             onClick={() => { if (!notification.read) void markNotificationRead(notification.id); }}
                                             className="inline-flex mt-md rounded-lg border border-outline-variant px-md py-sm text-sm text-on-surface hover:border-primary"
                                         >

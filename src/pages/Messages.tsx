@@ -43,6 +43,7 @@ export default function Messages() {
   const { userProfile } = useApp();
   const [searchParams] = useSearchParams();
   const requestedUserId = searchParams.get('userId') || '';
+  const requestedConversationId = searchParams.get('conversationId') || '';
   const [chatUsers, setChatUsers] = useState<ChatUser[]>([]);
   const [connectedUserIds, setConnectedUserIds] = useState<Set<string>>(() => new Set());
   const [conversations, setConversations] = useState<Record<string, ConversationRow>>({});
@@ -163,6 +164,25 @@ export default function Messages() {
     const loadMessages = async () => {
       try {
         let conversation = conversations[selectedId];
+        if (!conversation && requestedConversationId) {
+          const { data, error: conversationError } = await supabase
+            .from('conversations')
+            .select('*, all_members:conversation_members(user_id)')
+            .eq('id', requestedConversationId)
+            .maybeSingle();
+          if (conversationError) throw conversationError;
+
+          const candidate = data as ConversationWithMembers | null;
+          const { data: { user }, error: userError } = await supabase.auth.getUser();
+          if (userError) throw userError;
+          if (
+            user && candidate?.type === 'direct' &&
+            candidate.all_members?.some(member => member.user_id === user.id) &&
+            candidate.all_members?.some(member => member.user_id === selectedId)
+          ) {
+            conversation = candidate;
+          }
+        }
         if (!conversation) {
           const { data: { user }, error: userError } = await supabase.auth.getUser();
           if (userError) throw userError;
@@ -207,7 +227,7 @@ export default function Messages() {
       active = false;
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [selectedId, conversations]);
+  }, [selectedId, conversations, requestedConversationId]);
 
   const people = useMemo(() => {
     const query = search.trim().toLowerCase();

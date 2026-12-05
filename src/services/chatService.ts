@@ -27,22 +27,53 @@ export const chatService = {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) throw new Error('Not authenticated');
 
-    const { data, error } = await supabase
-      .from('conversations')
-      .select(`
-        *,
-        conversation_members!inner(user_id, last_read_at, left_at),
-        all_members:conversation_members(
-          user_id,
-          profile:profiles(id, username, display_name, avatar_url)
-        )
-      `)
-      .eq('conversation_members.user_id', user.user.id)
-      .is('conversation_members.left_at', null)
-      .order('last_message_at', { ascending: false });
+    const { data: memberships, error: membershipError } = await supabase
+      .from('conversation_members')
+      .select('conversation_id, user_id, last_read_at, left_at')
+      .eq('user_id', user.user.id)
+      .is('left_at', null);
+    if (membershipError) throw membershipError;
 
-    if (error) throw error;
-    return data;
+    const conversationIds = [...new Set((memberships || []).map(member => member.conversation_id))];
+    if (conversationIds.length === 0) return [];
+
+    const [conversationResult, memberResult] = await Promise.all([
+      supabase
+        .from('conversations')
+        .select('*')
+        .in('id', conversationIds)
+        .order('last_message_at', { ascending: false }),
+      supabase
+        .from('conversation_members')
+        .select('conversation_id, user_id, last_read_at, left_at')
+        .in('conversation_id', conversationIds)
+        .is('left_at', null),
+    ]);
+    if (conversationResult.error) throw conversationResult.error;
+    if (memberResult.error) throw memberResult.error;
+
+    const allMembers = memberResult.data || [];
+    const memberIds = [...new Set(allMembers.map(member => member.user_id))];
+    const { data: profiles, error: profileError } = memberIds.length > 0
+      ? await supabase
+        .from('profiles')
+        .select('id, username, display_name, avatar_url')
+        .in('id', memberIds)
+      : { data: [], error: null };
+    if (profileError) throw profileError;
+
+    const profilesById = new Map((profiles || []).map(profile => [profile.id, profile] as const));
+    return (conversationResult.data || []).map(conversation => {
+      const members = allMembers.filter(member => member.conversation_id === conversation.id);
+      return {
+        ...conversation,
+        conversation_members: memberships.filter(member => member.conversation_id === conversation.id),
+        all_members: members.map(member => ({
+          user_id: member.user_id,
+          profile: profilesById.get(member.user_id) || null,
+        })),
+      };
+    });
   },
 
   /**
