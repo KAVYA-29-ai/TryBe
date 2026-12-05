@@ -42,6 +42,11 @@ import { buildMenteeRecords, MENTOR_ID } from '../career/engine/mentees';
 import { clamp, round, uid } from '../career/engine/util';
 import { supabase } from '../lib/supabase';
 import { careerService } from '../services/careerService';
+import {
+  archiveCopilotConversations,
+  loadCopilotConversation,
+  saveCopilotMessage,
+} from '../services/aiConversationService';
 
 export const SELF_ID = 'me';
 
@@ -86,9 +91,9 @@ interface CareerContextValue {
   sessions: MentorSession[];
   copilotThread: CopilotMessage[];
 
-  updateCareerProfile: (patch: Partial<CareerProfile>, silent?: boolean) => void;
-  setTargetRole: (roleId: string) => void;
-  resetCareerProfile: () => void;
+  updateCareerProfile: (patch: Partial<CareerProfile>, silent?: boolean) => Promise<boolean>;
+  setTargetRole: (roleId: string) => Promise<void>;
+  resetCareerProfile: () => Promise<void>;
 
   setTaskDone: (taskId: string, done: boolean, opts?: { score?: number }) => void;
   recordAssessment: (skill: string, score: number, source?: AssessmentResult['source']) => void;
@@ -110,7 +115,7 @@ interface CareerContextValue {
 const CareerContext = createContext<CareerContextValue | null>(null);
 
 export function CareerProvider({ children }: { children: ReactNode }) {
-  const { userProfile, projects, updateUserProfile, showToast } = useApp();
+  const { userProfile, projects, updateUserProfile, showToast, authReady, isAuthenticated } = useApp();
 
   const [now, setNow] = useState(() => new Date().toISOString());
   const lastTick = useRef(Date.now());
@@ -132,6 +137,9 @@ export function CareerProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<MentorSession[]>(() => load<MentorSession[]>('career_sessions', [], isArray));
   const [actionDone, setActionDone] = useState<Record<string, boolean>>(() => load<Record<string, boolean>>('career_action_done', {}, isRecord));
   const [copilotThread, setCopilotThread] = useState<CopilotMessage[]>(() => load<CopilotMessage[]>('career_thread', [], isArray));
+  const copilotConversationIdRef = useRef<string | null>(null);
+  const copilotRevisionRef = useRef(0);
+  const copilotWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Opportunities: sample listings + existing TRYBE Work projects (no second opportunity system).
   const sampleOpps = useMemo(() => buildSampleOpportunities(new Date(now)), [now.slice(0, 10)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -274,27 +282,60 @@ export function CareerProvider({ children }: { children: ReactNode }) {
     hydrateFromSupabase();
   }, []);
 
+  useEffect(() => {
+    if (!authReady) return;
+    let active = true;
+    const userId = isAuthenticated ? userProfile.id : undefined;
+    if (!userId) {
+      copilotConversationIdRef.current = null;
+      copilotRevisionRef.current += 1;
+      setCopilotThread([]);
+      return () => { active = false; };
+    }
+
+    const revision = copilotRevisionRef.current;
+    loadCopilotConversation(userId).then(({ conversationId, messages }) => {
+      if (!active) return;
+      const unchanged = revision === copilotRevisionRef.current;
+      if (unchanged) copilotConversationIdRef.current = conversationId;
+      setCopilotThread(current => {
+        if (unchanged) return messages.slice(-20);
+        const loadedIds = new Set(messages.map(message => message.id));
+        return [...messages, ...current.filter(message => !loadedIds.has(message.id))].slice(-20);
+      });
+    }).catch(error => {
+      if (active) {
+        console.error('Unable to load saved Career Copilot conversation:', error);
+        showToast('Unable to load saved Career Copilot messages.', 'error');
+      }
+    });
+
+    return () => { active = false; };
+  }, [authReady, isAuthenticated, userProfile.id, showToast]);
+
   // ── profile ──
   const updateCareerProfile = useCallback(
     (patch: Partial<CareerProfile>, silent = false) => {
-      updateUserProfile({ career: { ...profile, ...patch } }, silent);
+      return updateUserProfile({ career: { ...profile, ...patch } }, silent);
     },
     [profile, updateUserProfile],
   );
 
   const setTargetRole = useCallback(
-    (roleId: string) => {
+    async (roleId: string) => {
       const r = getRole(roleId);
       if (!r) return;
       const rest = profile.targetRoles.filter(x => x !== roleId);
-      updateUserProfile({ career: { ...profile, targetRoles: [roleId, ...rest] } }, true);
+      const saved = await updateUserProfile({ career: { ...profile, targetRoles: [roleId, ...rest] } }, true);
+      if (!saved) return;
       showToast(`Target role set to ${r.title}. Your roadmap is being re-planned.`);
     },
     [profile, updateUserProfile, showToast],
   );
 
-  const resetCareerProfile = useCallback(() => {
-    updateUserProfile({ career: { ...EMPTY_CAREER } }, true);
+  const resetCareerProfile = useCallback(async () => {
+    const saved = await updateUserProfile({ career: { ...EMPTY_CAREER } }, true);
+    if (!saved) return;
     commit(null);
     setAssessments([]);
     showToast('Career profile cleared.', 'info');
@@ -448,12 +489,50 @@ export function CareerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ── copilot thread ──
-  const appendCopilot = useCallback((msg: CopilotMessage) => setCopilotThread(prev => [...prev, msg]), []);
+  const queueCopilotWrite = useCallback((message: CopilotMessage, updateExisting = false) => {
+    if (!authReady || !isAuthenticated || !userProfile.id) return;
+    const userId = userProfile.id;
+    const operation = copilotWriteQueueRef.current.then(async () => {
+      const conversationId = await saveCopilotMessage(
+        userId,
+        copilotConversationIdRef.current,
+        message,
+        updateExisting,
+      );
+      copilotConversationIdRef.current = conversationId;
+    });
+    copilotWriteQueueRef.current = operation.catch(error => {
+      console.error('Unable to save Career Copilot message:', error);
+      showToast('Unable to save Career Copilot message to your account.', 'error');
+    });
+  }, [authReady, isAuthenticated, userProfile.id, showToast]);
+
+  const appendCopilot = useCallback((msg: CopilotMessage) => {
+    copilotRevisionRef.current += 1;
+    setCopilotThread(prev => [...prev, msg].slice(-20));
+    queueCopilotWrite(msg);
+  }, [queueCopilotWrite]);
   const updateCopilot = useCallback(
-    (id: string, patch: Partial<CopilotMessage>) => setCopilotThread(prev => prev.map(m => (m.id === id ? { ...m, ...patch } : m))),
-    [],
+    (id: string, patch: Partial<CopilotMessage>) => {
+      copilotRevisionRef.current += 1;
+      const current = copilotThread.find(message => message.id === id);
+      if (current) queueCopilotWrite({ ...current, ...patch }, true);
+      setCopilotThread(prev => prev.map(message => message.id === id ? { ...message, ...patch } : message));
+    },
+    [copilotThread, queueCopilotWrite],
   );
-  const clearCopilot = useCallback(() => setCopilotThread([]), []);
+  const clearCopilot = useCallback(() => {
+    copilotRevisionRef.current += 1;
+    setCopilotThread([]);
+    const userId = isAuthenticated ? userProfile.id : undefined;
+    copilotConversationIdRef.current = null;
+    if (!authReady || !userId) return;
+    const operation = copilotWriteQueueRef.current.then(() => archiveCopilotConversations(userId));
+    copilotWriteQueueRef.current = operation.catch(error => {
+      console.error('Unable to clear saved Career Copilot conversation:', error);
+      showToast('Unable to clear saved Career Copilot conversation.', 'error');
+    });
+  }, [authReady, isAuthenticated, userProfile.id, showToast]);
 
   const value = useMemo<CareerContextValue>(
     () => ({

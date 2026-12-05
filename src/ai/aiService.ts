@@ -6,7 +6,7 @@ import { hashString } from '../career/engine/util';
 //
 // The browser only ever talks to a TRYBE endpoint (default `/api/ai`, served by
 // server/aiProxy.ts in `npm run dev` / `npm run preview`). Model API keys live
-// on that server (GROK_API_KEY, GROQ_API_KEY, GEMINI_API_KEY) and are never bundled.
+// on that server (GROQ_API_KEY, GROK_API_KEY, GEMINI_API_KEY) and are never bundled.
 // ─────────────────────────────────────────
 
 const BASE: string =
@@ -27,7 +27,7 @@ export interface AiOutcome<T> {
   status: AiStatus;
 }
 
-export type AiTask = 'copilot' | 'roadmap' | 'skillGap' | 'opportunity' | 'mentor' | 'sessionSummary' | 'interview';
+export type AiTask = 'copilot' | 'roadmap' | 'skillGap' | 'opportunity' | 'mentor' | 'sessionSummary' | 'interview' | 'careerRole';
 
 // ── availability ────────────────────────────────────────────────────────
 

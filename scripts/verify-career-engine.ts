@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import type { Opportunity, StudentRecord } from '../src/career/types';
 import { DEFAULT_CAREER_PROFILE } from '../src/career/data/defaults';
 import { buildSampleOpportunities } from '../src/career/data/opportunities';
-import { CAREER_ROLES, getRole } from '../src/career/data/roles';
+import { CAREER_ROLES, getRole, resolveStoredRoles, roleIdFromStoredName, roleNameForStorage } from '../src/career/data/roles';
 import { SKILL_PLAYBOOKS } from '../src/career/data/skills';
 import { INITIAL_PROJECTS } from '../src/data/projects';
 import { buildSnapshot, buildRoadmapContext, EMPTY_CAREER } from '../src/career/engine/snapshot';
@@ -35,6 +35,15 @@ const test = (name: string, fn: () => void) => {
 const NOW = new Date('2026-09-01T10:00:00.000Z');
 const nowIso = NOW.toISOString();
 const opps: Opportunity[] = buildSampleOpportunities(NOW);
+
+test('stored career role titles round-trip to engine role IDs', () => {
+  assert.equal(roleNameForStorage('ai-engineer'), 'AI Engineer');
+  assert.equal(roleIdFromStoredName('AI Engineer'), 'ai-engineer');
+  assert.equal(roleIdFromStoredName('ai-engineer'), 'ai-engineer');
+  assert.equal(roleIdFromStoredName('Custom role'), 'Custom role');
+  assert.deepEqual(resolveStoredRoles([], ['frontend-developer']), ['frontend-developer']);
+  assert.deepEqual(resolveStoredRoles(['AI Engineer'], ['frontend-developer']), ['ai-engineer']);
+});
 
 // Self-contained test projects — independent of src/data/projects.ts isOwn flags
 const TEST_OWN_PROJECTS = [
@@ -274,6 +283,24 @@ test('no role → complete-profile action; no crash on empty profile', () => {
   assert.equal(snap.completeness.complete, false);
   assert.ok(answerLocally('what should I learn?', snap).answer.includes('incomplete'));
   assert.ok(buildMentorInsights(snap).concerns.length > 0);
+});
+test('a custom skill still counts toward profile completeness', () => {
+  const student = kavya({
+    skills: ['My Custom Skill'],
+    career: { ...DEFAULT_CAREER_PROFILE, skillLevels: {} },
+  });
+  const snap = buildSnapshot(withRoadmap(student), opps, nowIso);
+  assert.equal(snap.completeness.complete, true);
+});
+test('project-derived skills count toward profile completeness', () => {
+  const student = kavya({
+    skills: [],
+    projects: [{ id: 'portfolio', title: 'Portfolio', technologies: ['React'], skills: [] }],
+    career: { ...EMPTY_CAREER, targetRoles: ['full-stack-developer'] },
+  });
+  const snap = buildSnapshot(student, opps, nowIso);
+  assert.equal(snap.completeness.complete, true);
+  assert.deepEqual(snap.completeness.missing, []);
 });
 test('every action has what / why / how / time and a valid target', () => {
   const snap = buildSnapshot(withRoadmap(kavya()), opps, nowIso);

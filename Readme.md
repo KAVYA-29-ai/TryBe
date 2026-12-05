@@ -419,11 +419,11 @@ Assessments / roadmap ──┘        (src/career/engine — pure, deterministi
 
 ```bash
 cp .env.example .env.local
-# set GROK_API_KEY=...     (server-side only, no VITE_ prefix)
+# set GROQ_API_KEY=...     (server-side only, no VITE_ prefix)
 npm run dev
 ```
 
-The Grok key is read by the server-side proxy (`server/aiProxy.ts`) and is never bundled into browser code. Groq and Gemini can be configured as fallbacks. The proxy validates input, caps request size, rate-limits per IP and returns only generic errors.
+The Groq key is read by the server-side proxy (`server/aiProxy.ts`) and is never bundled into browser code. xAI Grok and Gemini can be configured as fallbacks. The proxy validates input, caps request size, rate-limits per IP and returns only generic errors.
 
 > **Static hosting (GitHub Pages):** the production site has no server, so AI is reported as unavailable and the rules-based engine is used. To enable AI in production, host the proxy (or an equivalent endpoint with the same `GET /status` and `POST /` contract) elsewhere and set `VITE_AI_ENDPOINT` at build time. Do **not** put a secret in any `VITE_` variable.
 
@@ -519,8 +519,8 @@ VERCEL_PROJECT_ID
 Set AI provider keys in the Vercel project's server-side environment variables as well:
 
 ```env
-GROK_API_KEY    # xAI Grok primary provider
-GROQ_API_KEY    # Groq fallback (a different provider)
+GROQ_API_KEY    # Groq primary provider
+GROK_API_KEY    # xAI Grok fallback
 GEMINI_API_KEY  # Gemini fallback
 ```
 

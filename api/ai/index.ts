@@ -145,7 +145,7 @@ export default async function handler(
   const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
   const hasProvider = Boolean(grokKey || groqKey || geminiKey);
-  const activeProvider = grokKey ? 'grok' : groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
+  const activeProvider = groqKey ? 'groq' : grokKey ? 'grok' : geminiKey ? 'gemini' : 'none';
 
   if (req.method === 'GET') {
     return send(res, 200, { available: hasProvider, provider: activeProvider });
@@ -216,25 +216,25 @@ export default async function handler(
 
   let text: string | null = null;
 
-  // Try xAI Grok first.
-  if (grokKey) {
-    try {
-      text = await callGrok(grokKey, chatMessages, grokModel);
-    } catch {
-      text = null;
-    }
-  }
-
-  // Fall back to Groq if Grok failed or isn't configured.
+  // Try Groq first.
   if (groqKey) {
     try {
-      if (!text) text = await callGroq(groqKey, chatMessages, groqModel);
+      text = await callGroq(groqKey, chatMessages, groqModel);
     } catch {
       text = null;
     }
   }
 
-  // Fallback to Gemini if Groq failed or not set
+  // Fall back to xAI Grok if Groq failed or isn't configured.
+  if (grokKey) {
+    try {
+      if (!text) text = await callGrok(grokKey, chatMessages, grokModel);
+    } catch {
+      text = null;
+    }
+  }
+
+  // Fall back to Gemini if Groq and Grok failed or aren't set.
   if (!text && geminiKey) {
     try {
       const flatPrompt = chatMessages

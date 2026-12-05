@@ -14,8 +14,8 @@ https://ai.studio/apps/ba948d0e-fb5a-42ea-8a36-c602a7e33333
 
 1. Install dependencies:
    `npm install`
-2. Set `GROK_API_KEY`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY` in `.env.local`.
-   AI keys are server-side only; Groq and Gemini keys are optional fallbacks. Never expose a
+2. Set `GROQ_API_KEY`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY` in `.env.local`.
+   AI keys are server-side only; Grok and Gemini keys are optional fallbacks. Never expose a
    Supabase service-role key to the browser or commit `.env.local`.
 3. If the existing database schema is already installed, apply
    `supabase/migrations/020_gla_clubs.sql` and `supabase/migrations/021_admin_management.sql`

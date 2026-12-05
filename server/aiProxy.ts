@@ -2,13 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadEnv, type Plugin } from 'vite';
 
 /**
- * TRYBE AI Proxy — Grok-first, Groq/Gemini-fallback server-side proxy.
+ * TRYBE AI Proxy — Groq-first, Grok/Gemini-fallback server-side proxy.
  *
  *   GET  /api/ai/status  → { available: boolean, provider: string }
  *   POST /api/ai         → { text }   body: { task, system, prompt, messages? }
  *
- * xAI Grok is the primary provider. If Grok is unavailable or fails,
- * the proxy falls back to Groq and then Google Gemini.
+ * Groq is the primary provider. If Groq is unavailable or fails,
+ * the proxy falls back to xAI Grok and then Google Gemini.
  * API keys are server-side only (no VITE_ prefix) — never bundled into the browser.
  */
 
@@ -149,7 +149,7 @@ export function trybeAiProxy(): Plugin {
   const geminiModel = () => env.GEMINI_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
   const hasProvider = () => Boolean(grokKey() || groqKey() || geminiKey());
-  const activeProvider = () => grokKey() ? 'grok' : groqKey() ? 'groq' : geminiKey() ? 'gemini' : 'none';
+  const activeProvider = () => groqKey() ? 'groq' : grokKey() ? 'grok' : geminiKey() ? 'gemini' : 'none';
 
   const handler: Handler = (req, res, next) => {
     const path = (req.url ?? '/').split('?')[0];
@@ -215,17 +215,8 @@ export function trybeAiProxy(): Plugin {
 
       let text: string | null = null;
 
-      // Try xAI Grok first.
-      if (grokKey()) {
-        try {
-          text = await callGrok(grokKey(), chatMessages, grokModel());
-        } catch {
-          text = null;
-        }
-      }
-
-      // Fall back to Groq if Grok failed or isn't configured.
-      if (!text && groqKey()) {
+      // Try Groq first.
+      if (groqKey()) {
         try {
           text = await callGroq(groqKey(), chatMessages, groqModel());
         } catch {
@@ -233,7 +224,16 @@ export function trybeAiProxy(): Plugin {
         }
       }
 
-      // Fall back to Gemini if Grok and Groq failed or aren't configured.
+      // Fall back to xAI Grok if Groq failed or isn't configured.
+      if (!text && grokKey()) {
+        try {
+          text = await callGrok(grokKey(), chatMessages, grokModel());
+        } catch {
+          text = null;
+        }
+      }
+
+      // Fall back to Gemini if Groq and Grok failed or aren't configured.
       if (!text && geminiKey()) {
         try {
           // For Gemini, flatten the conversation into the prompt

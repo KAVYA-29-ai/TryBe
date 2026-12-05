@@ -15,6 +15,7 @@ import { canonicalSkill } from '../data/skills';
 import { gapActionFor } from './gap';
 import { openTasks } from './roadmap';
 import { daysBetween, round } from './util';
+import { projectSkills } from './skills';
 
 export interface NextActionInput {
   student: StudentRecord;
@@ -40,7 +41,11 @@ export function profileCompleteness(student: StudentRecord): ProfileCompleteness
   const missing: string[] = [];
   if (student.career.targetRoles.length === 0) missing.push('a target role');
   const hasSkills =
-    student.skills.some(s => canonicalSkill(s)) || Object.keys(student.career.skillLevels).length > 0;
+    student.skills.some(s => s.trim().length > 0) ||
+    Object.keys(student.career.skillLevels).length > 0 ||
+    student.projects.some(project => projectSkills(project).length > 0) ||
+    student.assessments.some(assessment => assessment.skill.trim().length > 0) ||
+    student.career.certifications.some(certification => certification.skills.some(skill => skill.trim().length > 0));
   if (!hasSkills) missing.push('skills');
   return { complete: missing.length === 0, missing };
 }

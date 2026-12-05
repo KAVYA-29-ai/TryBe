@@ -1,10 +1,39 @@
 import { supabase } from '../lib/supabase';
+import type { CareerProfile } from '../career/types';
+import { DEFAULT_CAREER_PROFILE } from '../career/data/defaults';
+import { resolveStoredRoles, roleNameForStorage } from '../career/data/roles';
+import { resolveCareer } from '../career/engine/snapshot';
 import type { Database } from '../types/database';
 
 export type CareerProfileRow = Database['public']['Tables']['career_profiles']['Row'];
 export type RoadmapRow = Database['public']['Tables']['career_roadmaps']['Row'];
 export type RoadmapTaskRow = Database['public']['Tables']['roadmap_tasks']['Row'];
 export type OpportunityRow = Database['public']['Tables']['opportunities']['Row'];
+
+const experienceLevelToDatabase = {
+  Beginner: 'beginner',
+  Intermediate: 'intermediate',
+  Advanced: 'advanced',
+} as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function linkedSkillNames(rows: unknown): string[] {
+  if (!Array.isArray(rows)) return [];
+  const names: string[] = [];
+  for (const row of rows) {
+    if (!isRecord(row)) continue;
+    const linked = Array.isArray(row.skill) ? row.skill : [row.skill];
+    for (const skill of linked) {
+      if (isRecord(skill) && typeof skill.name === 'string' && skill.name.trim()) {
+        names.push(skill.name.trim());
+      }
+    }
+  }
+  return [...new Set(names)];
+}
 
 export const careerService = {
   /**
@@ -14,7 +43,7 @@ export const careerService = {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) throw new Error('Not authenticated');
 
-    const [profileRes, skillsRes, targetRolesRes] = await Promise.all([
+    const [profileRes, skillsRes, targetRolesRes, targetIndustriesRes] = await Promise.all([
       supabase
         .from('career_profiles')
         .select('*')
@@ -22,23 +51,84 @@ export const careerService = {
         .maybeSingle(),
       supabase
         .from('user_skills')
-        .select('*, skill:skills(id, name, category)')
+        .select('skill:skills(name)')
         .eq('user_id', user.user.id),
       supabase
         .from('career_target_roles')
         .select('*')
-        .eq('user_id', user.user.id),
+        .eq('user_id', user.user.id)
+        .order('priority', { ascending: true }),
+      supabase
+        .from('career_target_industries')
+        .select('*')
+        .eq('user_id', user.user.id)
+        .order('created_at', { ascending: true }),
     ]);
 
     if (profileRes.error) throw profileRes.error;
-    if (skillsRes.error) throw skillsRes.error;
-    if (targetRolesRes.error) throw targetRolesRes.error;
+    if (targetRolesRes.error) console.warn('Unable to load normalized career target roles:', targetRolesRes.error);
+    if (targetIndustriesRes.error) console.warn('Unable to load normalized career target industries:', targetIndustriesRes.error);
+    if (skillsRes.error) console.warn('Unable to load canonical career skills:', skillsRes.error);
+
+    const preferences = profileRes.data?.learning_preferences;
+    const storedCareerSkills = isRecord(preferences) && Array.isArray(preferences.careerSkills)
+      ? preferences.careerSkills.filter((skill): skill is string => typeof skill === 'string' && skill.trim().length > 0)
+      : [];
+    const storedProfile = isRecord(preferences) && isRecord(preferences.trybeCareerProfile)
+      ? preferences.trybeCareerProfile as Partial<CareerProfile>
+      : undefined;
+    const hasCareerData = Boolean(
+      profileRes.data || targetRolesRes.data?.length || targetIndustriesRes.data?.length
+    );
+    const career = hasCareerData
+      ? resolveCareer({
+          ...storedProfile,
+          targetRoles: resolveStoredRoles(
+            (targetRolesRes.data || []).map(({ role_name }) => role_name),
+            storedProfile?.targetRoles,
+          ),
+          targetIndustries: targetIndustriesRes.data?.length
+            ? targetIndustriesRes.data.map(industry => industry.industry)
+            : storedProfile?.targetIndustries,
+          careerInterests: Array.isArray(profileRes.data?.career_interests)
+            ? profileRes.data.career_interests.filter((interest): interest is string => typeof interest === 'string')
+            : storedProfile?.careerInterests,
+          experienceLevel: profileRes.data?.experience_level
+            ? profileRes.data.experience_level.charAt(0).toUpperCase() +
+              profileRes.data.experience_level.slice(1) as CareerProfile['experienceLevel']
+            : storedProfile?.experienceLevel,
+          weeklyLearningHours: profileRes.data?.weekly_learning_hours ?? storedProfile?.weeklyLearningHours,
+          opportunityPreferences: {
+            workMode: (profileRes.data?.preferred_work_mode || 'any') as CareerProfile['opportunityPreferences']['workMode'],
+          },
+        }, DEFAULT_CAREER_PROFILE)
+      : undefined;
 
     return {
       profile: profileRes.data,
-      skills: skillsRes.data || [],
+      skills: [...new Set([...linkedSkillNames(skillsRes.data), ...storedCareerSkills])],
       targetRoles: targetRolesRes.data || [],
+      career,
     };
+  },
+
+  async saveCareerProfile(career: CareerProfile, skills: string[] = []) {
+    const { error } = await supabase.rpc('save_career_profile', {
+      p_experience_level: experienceLevelToDatabase[career.experienceLevel],
+      p_weekly_learning_hours: career.weeklyLearningHours,
+      p_preferred_work_mode: career.opportunityPreferences.workMode,
+      p_learning_preferences: {
+        style: career.learningPreferences.style,
+        pace: career.learningPreferences.pace,
+        careerSkills: skills,
+        trybeCareerProfile: career,
+      },
+      p_career_interests: career.careerInterests,
+      p_skills: skills,
+      p_target_roles: career.targetRoles.map(roleNameForStorage),
+      p_target_industries: career.targetIndustries,
+    });
+    if (error) throw error;
   },
 
   /**

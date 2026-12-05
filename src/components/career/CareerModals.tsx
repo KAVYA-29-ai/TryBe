@@ -7,6 +7,7 @@ import { allCanonicalSkills, canonicalSkill } from '../../career/data/skills';
 import { uid } from '../../career/engine/util';
 import { STRONG_SCORE, WEAK_SCORE } from '../../career/engine/roadmap';
 import type { Certification, CareerProfile, ExperienceLevel } from '../../career/types';
+import { suggestCareerRole } from '../../ai/careerCopilot';
 import { btnGhost, btnPrimary, inputCls, labelCls } from './ui';
 
 interface ModalsApi {
@@ -172,6 +173,9 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
   const [newSkill, setNewSkill] = useState('');
   const [certName, setCertName] = useState('');
   const [certSkills, setCertSkills] = useState('');
+  const [suggestingRole, setSuggestingRole] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [roleSuggestionReason, setRoleSuggestionReason] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
@@ -191,6 +195,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
       certs: profile.certifications.map(c => ({ ...c })),
     });
     setConfirmReset(false);
+    setRoleSuggestionReason('');
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!d) return <Modal isOpen={false} onClose={onClose}><span /></Modal>;
@@ -198,6 +203,33 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
 
   const rated: string[] = canonicalList(d.skills);
   const unscored = d.skills.filter(s => !canonicalSkill(s));
+
+  const buildCareer = (targetRole: string): CareerProfile => {
+    const ratings: Record<string, number> = {};
+    for (const skill of rated) if (d.ratings[skill] !== undefined) ratings[skill] = d.ratings[skill];
+    return {
+      ...profile,
+      targetRoles: targetRole ? [targetRole, ...profile.targetRoles.filter(role => role !== targetRole)] : [],
+      careerGoals: d.goal.trim() ? [{ id: profile.careerGoals[0]?.id ?? 'goal-1', title: d.goal.trim() }] : [],
+      experienceLevel: d.experience,
+      targetIndustries: csv(d.industries),
+      careerInterests: csv(d.interests),
+      skillLevels: ratings,
+      weeklyLearningHours: Math.max(1, Math.min(40, d.weekly || 1)),
+      learningPreferences: { style: d.style, pace: d.pace },
+      opportunityPreferences: { workMode: d.workMode },
+      certifications: d.certs,
+    };
+  };
+
+  const persistCareer = async (targetRole: string) => {
+    setSaving(true);
+    try {
+      return await updateUserProfile({ skills: d.skills, career: buildCareer(targetRole) }, true);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const addSkill = () => {
     const v = newSkill.trim();
@@ -215,23 +247,47 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
     setCertSkills('');
   };
 
+  const suggestRole = async () => {
+    const interests = [...userProfile.interests, ...csv(d.interests)];
+    if (![...d.skills, ...interests].some(value => value.trim())) {
+      showToast('Add at least one skill or career interest first.', 'info');
+      return;
+    }
+    setSuggestingRole(true);
+    try {
+      const suggestion = await suggestCareerRole(d.skills, interests, {
+        goal: d.goal,
+        industries: csv(d.industries),
+        experienceLevel: d.experience,
+      });
+      const role = CAREER_ROLES.find(candidate => candidate.id === suggestion.data.roleId);
+      if (!role) {
+        showToast('Unable to find a matching career role.', 'error');
+        return;
+      }
+      if (suggestion.source === 'ai') {
+        const saved = await persistCareer(role.id);
+        if (!saved) return;
+      }
+      set({ targetRole: role.id });
+      setRoleSuggestionReason(suggestion.data.reason);
+      const source = suggestion.source === 'ai'
+        ? 'AI'
+        : suggestion.status === 'unavailable'
+          ? 'AI is unavailable; profile-based matching'
+          : 'Fallback matching';
+      showToast(suggestion.source === 'ai'
+        ? `${source} suggests ${role.title}; saved to your account.`
+        : `${source} suggests ${role.title}. Save to apply it.`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to suggest a career role.', 'error');
+    } finally {
+      setSuggestingRole(false);
+    }
+  };
+
   const save = async () => {
-    const ratings: Record<string, number> = {};
-    for (const s of rated) if (d.ratings[s] !== undefined) ratings[s] = d.ratings[s];
-    const career: CareerProfile = {
-      ...profile,
-      targetRoles: d.targetRole ? [d.targetRole, ...profile.targetRoles.filter(r => r !== d.targetRole)] : [],
-      careerGoals: d.goal.trim() ? [{ id: profile.careerGoals[0]?.id ?? 'goal-1', title: d.goal.trim() }] : [],
-      experienceLevel: d.experience,
-      targetIndustries: csv(d.industries),
-      careerInterests: csv(d.interests),
-      skillLevels: ratings,
-      weeklyLearningHours: Math.max(1, Math.min(40, d.weekly || 1)),
-      learningPreferences: { style: d.style, pace: d.pace },
-      opportunityPreferences: { workMode: d.workMode },
-      certifications: d.certs,
-    };
-    const saved = await updateUserProfile({ skills: d.skills, career }, true);
+    const saved = await persistCareer(d.targetRole);
     if (!saved) return;
     showToast(d.targetRole ? 'Career profile saved. Your roadmap and matches are updating.' : 'Career profile saved.');
     onClose();
@@ -244,11 +300,13 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
       size="lg"
       icon="auto_awesome"
       title="Career profile"
-      subtitle="Tell TRYBE where you’re headed. Everything is stored on this device."
+      subtitle="Tell TRYBE where you’re headed. Your career profile syncs with your account."
       footer={
         <>
           <button type="button" onClick={onClose} className={btnGhost}>Cancel</button>
-          <button type="button" onClick={save} className={btnPrimary}>Save career profile</button>
+          <button type="button" onClick={save} disabled={saving || suggestingRole} className={btnPrimary}>
+            {saving ? 'Saving…' : 'Save career profile'}
+          </button>
         </>
       }
     >
@@ -260,6 +318,10 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
               <option value="">Choose a role…</option>
               {CAREER_ROLES.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}
             </select>
+            <button type="button" onClick={() => void suggestRole()} disabled={suggestingRole || saving} className={`${btnGhost} mt-xs`}>
+              {suggestingRole ? 'Finding a career match…' : 'Suggest a career with AI'}
+            </button>
+            {roleSuggestionReason && <p className="text-xs text-on-surface-variant mt-xs">{roleSuggestionReason}</p>}
           </div>
           <div>
             <label htmlFor="cp-goal" className={`${labelCls} block mb-xs`}>Career goal</label>

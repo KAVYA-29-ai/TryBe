@@ -4,7 +4,7 @@ import { useCareer } from '../../context/CareerContext';
 import { generateCareerRecommendation } from '../../ai/careerCopilot';
 import { SUGGESTED_QUESTIONS } from '../../career/engine/copilotLocal';
 import { weeklyPlan } from '../../career/engine/roadmap';
-import { formatHours, daysBetween, uid } from '../../career/engine/util';
+import { formatHours, daysBetween } from '../../career/engine/util';
 import type { CopilotMessage } from '../../career/types';
 import { useCareerModals } from '../../components/career/CareerModals';
 import { NextBestActionCard, useRunAction } from '../../components/career/NextBestActionCard';
@@ -33,25 +33,12 @@ export default function CareerCopilot() {
     endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
   }, [copilotThread.length, busyId]);
 
-  if (!completeness.complete || !role || !analysis) {
-    return (
-      <PageShell title="Career Copilot" subtitle="Your personalised guide to what to do next.">
-        <EmptyState
-          icon="auto_awesome"
-          title={completeness.missing.includes('a target role') ? 'Choose a target role to generate your personalized roadmap' : 'Your career profile is incomplete'}
-          body="Add your target career and skills to unlock personalised recommendations, your readiness score, a learning roadmap and matched opportunities."
-          action={<button type="button" onClick={openProfile} className={btnPrimary}>Complete Career Profile</button>}
-        />
-      </PageShell>
-    );
-  }
-
   const ask = async (text: string, retryId?: string) => {
     const q = text.trim();
     if (!q || busyId) return;
-    const pendingId = retryId ?? uid('msg');
+    const pendingId = retryId ?? crypto.randomUUID();
     if (!retryId) {
-      appendCopilot({ id: uid('msg'), role: 'user', text: q, at: new Date().toISOString() });
+      appendCopilot({ id: crypto.randomUUID(), role: 'user', text: q, at: new Date().toISOString() });
       setDraft('');
     }
     setBusyId(pendingId);
@@ -72,6 +59,59 @@ export default function CareerCopilot() {
     else appendCopilot(msg);
     setBusyId(null);
   };
+
+  if (!role || !analysis) {
+    const missing = completeness.missing;
+    const title = missing.includes('a target role')
+      ? 'Choose a target role to generate your personalized roadmap'
+      : missing.includes('skills')
+        ? 'Add skills to complete your career profile'
+        : !role
+          ? 'Choose a supported target role'
+          : 'Your career analysis is loading';
+    const body = missing.length > 0
+      ? `Your saved career profile is missing ${missing.join(' and ')}. Add the missing information to unlock personalised recommendations, your readiness score, a learning roadmap and matched opportunities.`
+      : !role
+        ? `The saved target role "${student.career.targetRoles[0]}" is not recognized. Choose a supported role in your career profile.`
+        : 'Your career profile is saved. TRYBE is preparing your personalized analysis.';
+    return (
+      <PageShell title="Career Copilot" subtitle="Your personalised guide to what to do next.">
+        <div className="flex flex-col gap-lg">
+          <EmptyState
+            icon="auto_awesome"
+            title={title}
+            body={body}
+            action={<button type="button" onClick={openProfile} className={btnPrimary}>Edit Career Profile</button>}
+          />
+          <section aria-label="Career Copilot chat" className={`${cardCls} p-lg flex flex-col gap-md`}>
+            <h2 className={labelCls}>Ask Career Copilot</h2>
+            <div className="flex flex-col gap-sm" aria-live="polite">
+              {copilotThread.map(message => (
+                <p key={message.id} className={`max-w-[90%] rounded-lg px-md py-sm text-sm ${message.role === 'user' ? 'self-end bg-primary-container/30 text-on-surface' : 'self-start bg-surface-container-low text-on-surface'}`}>
+                  {message.text}
+                </p>
+              ))}
+              {busyId && <AIThinking />}
+            </div>
+            <form onSubmit={event => { event.preventDefault(); void ask(draft); }} className="flex gap-xs">
+              <label htmlFor="copilot-incomplete-input" className="sr-only">Ask Career Copilot a question</label>
+              <input
+                id="copilot-incomplete-input"
+                className={inputCls}
+                value={draft}
+                maxLength={300}
+                onChange={event => setDraft(event.target.value)}
+                placeholder="Ask a career question"
+                disabled={Boolean(busyId)}
+                autoComplete="off"
+              />
+              <button type="submit" className={btnPrimary} disabled={!draft.trim() || Boolean(busyId)}>Send</button>
+            </form>
+          </section>
+        </div>
+      </PageShell>
+    );
+  }
 
   const questionFor = (id: string): string => {
     const i = copilotThread.findIndex(m => m.id === id);

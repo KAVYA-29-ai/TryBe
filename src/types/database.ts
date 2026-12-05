@@ -1,5 +1,3 @@
-import type { CareerProfile } from '../career/types';
-
 export type Json =
   | string
   | number
@@ -61,7 +59,6 @@ export interface Database {
           cover_image_url: string | null;
           skills: string[];
           interests: string[];
-          career_profile: CareerProfile | null;
           location_country: string | null;
           location_state: string | null;
           location_city: string | null;
@@ -88,7 +85,6 @@ export interface Database {
           cover_image_url?: string | null;
           skills?: string[];
           interests?: string[];
-          career_profile?: CareerProfile | null;
           location_country?: string | null;
           location_state?: string | null;
           location_city?: string | null;

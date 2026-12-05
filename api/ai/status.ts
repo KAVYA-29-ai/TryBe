@@ -17,7 +17,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const groqKey = process.env.GROQ_API_KEY || '';
   const geminiKey = process.env.GEMINI_API_KEY || '';
   const available = Boolean(grokKey || groqKey || geminiKey);
-  const provider = grokKey ? 'grok' : groqKey ? 'groq' : geminiKey ? 'gemini' : 'none';
+  const provider = groqKey ? 'groq' : grokKey ? 'grok' : geminiKey ? 'gemini' : 'none';
 
   res.statusCode = 200;
   res.end(JSON.stringify({ available, provider }));

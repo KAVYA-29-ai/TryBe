@@ -83,19 +83,32 @@ export default function Work() {
 
   const validateForm = (): boolean => {
     const errors: Partial<typeof form> = {};
-    if (!form.title.trim()) errors.title = 'Title is required';
-    if (!form.description.trim()) errors.description = 'Description is required';
-    if (!form.technologies.trim()) errors.technologies = 'At least one tech tag is required';
+    const title = form.title.trim();
+    const description = form.description.trim();
+    const technologies = form.technologies.split(',').map(technology => technology.trim()).filter(Boolean);
+    const teamSize = Number(form.teamRequired);
+
+    if (!title) errors.title = 'Title is required';
+    else if (title.length > 200) errors.title = 'Title must be 200 characters or fewer';
+    if (!description) errors.description = 'Description is required';
+    else if (description.length > 5000) errors.description = 'Description must be 5000 characters or fewer';
+    if (technologies.length === 0) errors.technologies = 'At least one tech tag is required';
+    else if (technologies.some(technology => technology.length > 100)) {
+      errors.technologies = 'Each technology must be 100 characters or fewer';
+    }
+    if (!Number.isInteger(teamSize) || teamSize < 1 || teamSize > 20) {
+      errors.teamRequired = 'Enter a whole number between 1 and 20';
+    }
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
   };
 
-  const handleCreateProject = (e: FormEvent) => {
+  const handleCreateProject = async (e: FormEvent) => {
     e.preventDefault();
     if (!validateForm()) return;
 
     setIsSubmitting(true);
-    setTimeout(() => {
+    try {
       const newProject: Project = {
         id: `proj-${Date.now()}`,
         title: form.title.trim(),
@@ -106,22 +119,24 @@ export default function Work() {
         skills: form.skills.split(',').map(s => s.trim()).filter(Boolean),
         projectType: form.projectType,
         campusType: form.campusType,
-        teamRequired: Math.max(1, parseInt(form.teamRequired) || 2),
+        teamRequired: Number(form.teamRequired),
         teamCurrent: 1,
         deadline: form.deadline || undefined,
         createdAt: new Date().toISOString(),
         isOwn: true,
       };
-      addProject(newProject);
+      const saved = await addProject(newProject);
+      if (!saved) return;
       setForm({
         title: '', description: '', technologies: '', skills: '',
         projectType: 'academic', campusType: 'in-campus', teamRequired: '2', deadline: '',
       });
       setFormErrors({});
-      setIsSubmitting(false);
       setShowCreateForm(false);
       setActiveTab('my_projects');
-    }, 300);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   // ── Project Detail Modal ──────────────────────────────────────
@@ -289,6 +304,7 @@ export default function Work() {
                           }`}
                           placeholder="e.g. NextGen Robotics"
                           type="text"
+                          maxLength={200}
                           value={form.title}
                           onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
                         />
@@ -325,9 +341,11 @@ export default function Work() {
                           placeholder="e.g. 3"
                           min="1"
                           max="20"
+                          step="1"
                           value={form.teamRequired}
                           onChange={e => setForm(f => ({ ...f, teamRequired: e.target.value }))}
                         />
+                        {formErrors.teamRequired && <p className="text-error text-[11px] mt-xs">{formErrors.teamRequired}</p>}
                       </div>
                     </div>
 
@@ -340,6 +358,7 @@ export default function Work() {
                           formErrors.description ? 'border-error' : 'border-outline-variant'
                         }`}
                         placeholder="Describe your project, goals, and what you're building..."
+                        maxLength={5000}
                         value={form.description}
                         onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
                       />

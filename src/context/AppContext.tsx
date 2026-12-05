@@ -13,6 +13,7 @@ import { notificationService } from '../services/notificationService';
 import { postService } from '../services/postService';
 import { projectService } from '../services/projectService';
 import { eventService } from '../services/eventService';
+import { careerService } from '../services/careerService';
 
 // ----------------------------------------------------------------------------
 // Types
@@ -113,7 +114,7 @@ function mapProjectRecord(record: ProjectWithRelations, currentUserId?: string):
     projectType: projectType === 'personal' || projectType === 'startup' || projectType === 'research'
       ? projectType
       : 'academic',
-    campusType: campusType === 'off-campus' ? 'off-campus' : 'in-campus',
+    campusType: campusType === 'off_campus' || campusType === 'off-campus' ? 'off-campus' : 'in-campus',
     teamRequired: record.team_size_required || 1,
     teamCurrent: record.team_size_current || record.members?.length || 1,
     deadline: record.deadline || undefined,
@@ -317,6 +318,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           notificationsResult,
           postsResult,
           projectRows,
+          careerProfileData,
         ] = await Promise.all([
           supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle(),
           supabase.from('club_members').select('club_id').eq('user_id', session.user.id),
@@ -347,6 +349,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           projectService.getProjects().catch(error => {
             console.error('Unable to load projects from Supabase:', error);
             return [];
+          }),
+          careerService.getCareerProfile().catch(error => {
+            console.error('Unable to load career profile from Supabase:', error);
+            return null;
           }),
         ]);
 
@@ -387,9 +393,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             username: profileResult.data.username,
             bio: profileResult.data.bio || DEFAULT_PROFILE.bio,
             avatar: profileResult.data.avatar_url || DEFAULT_PROFILE.avatar,
-            skills: profileResult.data.skills || [],
+            skills: [...new Set([
+              ...(profileResult.data.skills || []),
+              ...(careerProfileData?.skills || []),
+            ])],
             interests: profileResult.data.interests || [],
-            career: profileResult.data.career_profile || undefined,
+            career: careerProfileData?.career,
             college: activeCollege?.name || educationResult.data?.college_name || '',
             location: [
               profileResult.data.location_city,
@@ -847,6 +856,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const { data: { user }, error: userError } = await supabase.auth.getUser();
       if (userError) throw userError;
+      if (!user && updates.career !== undefined) {
+        throw new Error('Sign in to save your career profile to the database.');
+      }
 
       if (user) {
         const profileUpdates: {
@@ -856,7 +868,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           avatar_url?: string;
           skills?: string[];
           interests?: string[];
-          career_profile?: CareerProfile | null;
           location_city?: string | null;
           location_state?: string | null;
           location_country?: string | null;
@@ -865,9 +876,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (updates.name !== undefined) profileUpdates.display_name = updates.name;
         if (updates.bio !== undefined) profileUpdates.bio = updates.bio;
         if (updates.avatar !== undefined) profileUpdates.avatar_url = updates.avatar;
-        if (updates.skills !== undefined) profileUpdates.skills = updates.skills;
+        if (updates.skills !== undefined && updates.career === undefined) profileUpdates.skills = updates.skills;
         if (updates.interests !== undefined) profileUpdates.interests = updates.interests;
-        if (updates.career !== undefined) profileUpdates.career_profile = updates.career;
         if (updates.location !== undefined) {
           const parts = updates.location.split(',').map(part => part.trim()).filter(Boolean);
           profileUpdates.location_city = parts[0] || null;
@@ -886,6 +896,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             .single();
           if (error) throw error;
         }
+        if (updates.career !== undefined) {
+          await careerService.saveCareerProfile(updates.career, updates.skills ?? userProfile.skills);
+        }
       }
 
       setUserProfile(prev => ({ ...prev, ...updates }));
@@ -895,7 +908,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast(error instanceof Error ? error.message : 'Unable to save profile changes.', 'error');
       return false;
     }
-  }, [showToast]);
+  }, [showToast, userProfile.skills]);
 
   const markNotificationRead = useCallback(async (id: string) => {
     const { error } = await supabase.rpc('mark_notifications_read', { p_notification_ids: [id] });

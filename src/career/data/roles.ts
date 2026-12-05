@@ -123,6 +123,21 @@ export function getRole(id: string | undefined | null): CareerRole | null {
   return CAREER_ROLES.find(r => r.id === id) ?? null;
 }
 
+export function roleIdFromStoredName(name: string): string {
+  return getRole(name)?.id ??
+    CAREER_ROLES.find(role => role.title.toLowerCase() === name.toLowerCase())?.id ??
+    name;
+}
+
+export function roleNameForStorage(roleId: string): string {
+  return getRole(roleId)?.title ?? roleId;
+}
+
+export function resolveStoredRoles(normalizedNames: string[], fallbackRoleIds: string[] = []): string[] {
+  const savedRoles = normalizedNames.length > 0 ? normalizedNames : fallbackRoleIds;
+  return savedRoles.map(roleIdFromStoredName);
+}
+
 export function findRoleByText(text: string): CareerRole | null {
   const q = text.toLowerCase();
   return (
