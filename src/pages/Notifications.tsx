@@ -171,6 +171,26 @@ export default function Notifications() {
                                         </div>
                                     )}
 
+                                    {notification.type === 'post_commented' && notification.entityId && (
+                                        <Link
+                                            to={`/home#post-${encodeURIComponent(notification.entityId)}`}
+                                            onClick={() => { if (!notification.read) void markNotificationRead(notification.id); }}
+                                            className="inline-flex mt-md rounded-lg border border-outline-variant px-md py-sm text-sm text-on-surface hover:border-primary"
+                                        >
+                                            View post
+                                        </Link>
+                                    )}
+
+                                    {notification.type === 'message_received' && notification.actorId && (
+                                        <Link
+                                            to={`/messages?userId=${encodeURIComponent(notification.actorId)}`}
+                                            onClick={() => { if (!notification.read) void markNotificationRead(notification.id); }}
+                                            className="inline-flex mt-md rounded-lg border border-outline-variant px-md py-sm text-sm text-on-surface hover:border-primary"
+                                        >
+                                            Reply
+                                        </Link>
+                                    )}
+
                                 </div>
 
                                 </div>

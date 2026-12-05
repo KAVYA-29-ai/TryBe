@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, type FormEvent, type ChangeEvent } from 'react';
 import { useLocation, Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import type { Post, PostCategory, Comment } from '../data/types';
 import { NextBestActionCard } from '../components/career/NextBestActionCard';
 import { mediaService } from '../services/mediaService';
@@ -58,6 +59,46 @@ export default function HomeFeed() {
       inputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [location]);
+
+  useEffect(() => {
+    if (!location.hash.startsWith('#post-')) return;
+    const postId = decodeURIComponent(location.hash.slice('#post-'.length));
+    if (!homePosts.some(post => post.id === postId)) return;
+
+    setActiveFilter('All');
+    setOpenComments(previous => ({ ...previous, [postId]: true }));
+    requestAnimationFrame(() => document.getElementById(`post-${postId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+
+    if (loadedComments[postId] !== undefined || loadingComments[postId]) return;
+    setLoadingComments(previous => ({ ...previous, [postId]: true }));
+    void postService.getPostComments(postId)
+      .then(postComments => setLoadedComments(previous => ({ ...previous, [postId]: postComments })))
+      .catch(error => showToast(error instanceof Error ? error.message : 'Unable to load comments.', 'error'))
+      .finally(() => setLoadingComments(previous => ({ ...previous, [postId]: false })));
+  }, [location.hash, homePosts, loadedComments, loadingComments, showToast]);
+
+  const openCommentPostIds = Object.keys(openComments).filter(postId => openComments[postId]);
+  useEffect(() => {
+    const channels = openCommentPostIds.map(postId =>
+      supabase
+        .channel(`post-comments:${postId}`)
+        .on('postgres_changes', {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'comments',
+          filter: `post_id=eq.${postId}`,
+        }, () => {
+          void postService.getPostComments(postId)
+            .then(postComments => setLoadedComments(previous => ({ ...previous, [postId]: postComments })))
+            .catch(error => showToast(error instanceof Error ? error.message : 'Unable to refresh comments.', 'error'));
+        })
+        .subscribe()
+    );
+
+    return () => {
+      channels.forEach(channel => void supabase.removeChannel(channel));
+    };
+  }, [openCommentPostIds.join(','), showToast]);
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -506,6 +547,7 @@ export default function HomeFeed() {
               return (
                 <article 
                   key={post.id} 
+                  id={`post-${post.id}`}
                   className={`bg-surface border border-outline-variant rounded-xl p-md flex flex-col gap-md transition-all duration-300 ${post.isHotTake ? 'glow-accent' : ''}`}
                 >
                   <div className="flex justify-between items-start">

@@ -61,12 +61,17 @@ function ConnectionButton({ personId }: { personId: string }) {
 
   if (status === 'connected') {
     return (
-      <button
-        disabled
-        className="w-full bg-surface-container-high border border-outline-variant text-on-surface font-label-md text-label-md py-sm rounded-lg hover:bg-error-container/30 hover:text-error hover:border-error/30 transition-colors text-center block mt-auto shadow-sm cursor-pointer"
-      >
-        Connected ✓
-      </button>
+      <div className="w-full flex items-center gap-xs mt-auto">
+        <span className="flex-1 text-center bg-surface-container-high border border-outline-variant text-on-surface font-label-md text-label-md py-sm rounded-lg">
+          Connected ✓
+        </span>
+        <Link
+          to={`/messages?userId=${encodeURIComponent(personId)}`}
+          className="flex-1 bg-primary text-on-primary font-label-md text-label-md py-sm rounded-lg hover:opacity-90 transition-opacity text-center shadow-sm"
+        >
+          Message
+        </Link>
+      </div>
     );
   }
 

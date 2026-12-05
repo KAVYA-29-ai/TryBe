@@ -44,6 +44,7 @@ export default function Messages() {
   const [searchParams] = useSearchParams();
   const requestedUserId = searchParams.get('userId') || '';
   const [chatUsers, setChatUsers] = useState<ChatUser[]>([]);
+  const [connectedUserIds, setConnectedUserIds] = useState<Set<string>>(() => new Set());
   const [conversations, setConversations] = useState<Record<string, ConversationRow>>({});
   const [selectedId, setSelectedId] = useState('');
   const [conversationId, setConversationId] = useState('');
@@ -68,7 +69,7 @@ export default function Messages() {
         if (userError) throw userError;
         if (!user) throw new Error('Please log in to view messages.');
 
-        const [profilesResult, conversationsResult] = await Promise.all([
+        const [profilesResult, conversationsResult, connectionsResult] = await Promise.all([
           supabase
             .from('profiles')
             .select('id, display_name, username, bio, avatar_url')
@@ -76,8 +77,30 @@ export default function Messages() {
             .order('display_name')
             .limit(100),
           chatService.getConversations(),
+          supabase
+            .from('connections')
+            .select('requester_id, recipient_id')
+            .eq('status', 'accepted')
+            .or(`requester_id.eq.${user.id},recipient_id.eq.${user.id}`),
         ]);
         if (profilesResult.error) throw profilesResult.error;
+        if (connectionsResult.error) throw connectionsResult.error;
+
+        const connectedIds = new Set((connectionsResult.data || []).map(connection =>
+          connection.requester_id === user.id ? connection.recipient_id : connection.requester_id
+        ));
+        const connectedProfilesResult = connectedIds.size > 0
+          ? await supabase
+            .from('profiles')
+            .select('id, display_name, username, bio, avatar_url')
+            .in('id', [...connectedIds])
+          : { data: [], error: null };
+        if (connectedProfilesResult.error) throw connectedProfilesResult.error;
+
+        const profilesById = new Map(
+          [...(profilesResult.data || []), ...(connectedProfilesResult.data || [])]
+            .map(profile => [profile.id, profile] as const)
+        );
 
         const conversationMap: Record<string, ConversationRow> = {};
         for (const conversation of (conversationsResult || []) as ConversationWithMembers[]) {
@@ -88,7 +111,8 @@ export default function Messages() {
 
         if (!active) return;
         setConversations(conversationMap);
-        setChatUsers((profilesResult.data || []).map(profile => ({
+        setConnectedUserIds(connectedIds);
+        setChatUsers([...profilesById.values()].map(profile => ({
           id: profile.id,
           name: profile.display_name || profile.username,
           username: profile.username,
@@ -173,8 +197,11 @@ export default function Messages() {
     const query = search.trim().toLowerCase();
     return chatUsers
       .filter(person => !query || `${person.name} ${person.username} ${person.role}`.toLowerCase().includes(query))
-      .sort((a, b) => Number(Boolean(conversations[b.id])) - Number(Boolean(conversations[a.id])));
-  }, [chatUsers, search, conversations]);
+      .sort((a, b) =>
+        Number(connectedUserIds.has(b.id)) - Number(connectedUserIds.has(a.id)) ||
+        Number(Boolean(conversations[b.id])) - Number(Boolean(conversations[a.id]))
+      );
+  }, [chatUsers, search, conversations, connectedUserIds]);
 
   const selectedPerson = chatUsers.find(person => person.id === selectedId);
 
@@ -278,7 +305,7 @@ export default function Messages() {
                       <h3 className="font-label-md text-on-surface truncate">{person.name}</h3>
                     </div>
                     <p className="text-[12px] text-on-surface-variant truncate mt-xs">
-                      {conversations[person.id]?.last_message_preview || person.role}
+                      {connectedUserIds.has(person.id) ? 'Connected · ' : ''}{conversations[person.id]?.last_message_preview || person.role}
                     </p>
                   </div>
                 </button>
