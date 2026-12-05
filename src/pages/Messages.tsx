@@ -69,14 +69,13 @@ export default function Messages() {
         if (userError) throw userError;
         if (!user) throw new Error('Please log in to view messages.');
 
-        const [profilesResult, conversationsResult, connectionsResult] = await Promise.all([
+        const [profilesResult, connectionsResult] = await Promise.all([
           supabase
             .from('profiles')
             .select('id, display_name, username, bio, avatar_url')
             .neq('id', user.id)
             .order('display_name')
             .limit(100),
-          chatService.getConversations(),
           supabase
             .from('connections')
             .select('requester_id, recipient_id')
@@ -84,18 +83,31 @@ export default function Messages() {
             .or(`requester_id.eq.${user.id},recipient_id.eq.${user.id}`),
         ]);
         if (profilesResult.error) throw profilesResult.error;
-        if (connectionsResult.error) throw connectionsResult.error;
+        if (connectionsResult.error) {
+          console.warn('Unable to load accepted connections for Messages:', connectionsResult.error);
+        }
 
         const connectedIds = new Set((connectionsResult.data || []).map(connection =>
           connection.requester_id === user.id ? connection.recipient_id : connection.requester_id
         ));
-        const connectedProfilesResult = connectedIds.size > 0
+        const profileIdsToLoad = new Set(connectedIds);
+        if (requestedUserId && requestedUserId !== user.id) profileIdsToLoad.add(requestedUserId);
+        const connectedProfilesResult = profileIdsToLoad.size > 0
           ? await supabase
             .from('profiles')
             .select('id, display_name, username, bio, avatar_url')
-            .in('id', [...connectedIds])
+            .in('id', [...profileIdsToLoad])
           : { data: [], error: null };
-        if (connectedProfilesResult.error) throw connectedProfilesResult.error;
+        if (connectedProfilesResult.error) {
+          console.warn('Unable to load connected chat profiles:', connectedProfilesResult.error);
+        }
+
+        let conversationsResult: ConversationWithMembers[] = [];
+        try {
+          conversationsResult = (await chatService.getConversations() || []) as ConversationWithMembers[];
+        } catch (conversationError) {
+          console.warn('Unable to load existing conversations:', conversationError);
+        }
 
         const profilesById = new Map(
           [...(profilesResult.data || []), ...(connectedProfilesResult.data || [])]
@@ -103,7 +115,7 @@ export default function Messages() {
         );
 
         const conversationMap: Record<string, ConversationRow> = {};
-        for (const conversation of (conversationsResult || []) as ConversationWithMembers[]) {
+        for (const conversation of conversationsResult) {
           if (conversation.type !== 'direct') continue;
           const otherMember = conversation.all_members?.find(member => member.user_id !== user.id);
           if (otherMember) conversationMap[otherMember.user_id] = conversation;
@@ -156,12 +168,16 @@ export default function Messages() {
           if (userError) throw userError;
           if (!user) throw new Error('Please log in to view messages.');
 
-          const available = (await chatService.getConversations()) as ConversationWithMembers[];
-          conversation = available.find(item =>
-            item.type === 'direct' &&
-            item.all_members?.some(member => member.user_id === selectedId) &&
-            item.all_members?.some(member => member.user_id === user.id)
-          );
+          try {
+            const available = (await chatService.getConversations()) as ConversationWithMembers[];
+            conversation = available.find(item =>
+              item.type === 'direct' &&
+              item.all_members?.some(member => member.user_id === selectedId) &&
+              item.all_members?.some(member => member.user_id === user.id)
+            );
+          } catch (conversationError) {
+            console.warn('Unable to load this conversation history:', conversationError);
+          }
           if (conversation && active) {
             setConversations(previous => ({ ...previous, [selectedId]: conversation }));
           }
