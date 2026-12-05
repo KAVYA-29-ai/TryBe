@@ -73,11 +73,16 @@ async function callGrok(
       response_format: { type: 'json_object' },
     }),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    console.warn('[TRYBE AI] Grok upstream returned HTTP', res.status);
+    return null;
+  }
   const data = (await res.json()) as {
     choices?: { message?: { content?: string } }[];
   };
-  return data.choices?.[0]?.message?.content ?? null;
+  const content = data.choices?.[0]?.message?.content ?? null;
+  if (!content) console.warn('[TRYBE AI] Grok returned an empty completion');
+  return content;
 }
 
 // ── Groq Provider (fallback) ──────────────────────────────────────────
@@ -101,11 +106,16 @@ async function callGroq(
       response_format: { type: 'json_object' },
     }),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    console.warn('[TRYBE AI] Groq upstream returned HTTP', res.status);
+    return null;
+  }
   const data = (await res.json()) as {
     choices?: { message?: { content?: string } }[];
   };
-  return data.choices?.[0]?.message?.content ?? null;
+  const content = data.choices?.[0]?.message?.content ?? null;
+  if (!content) console.warn('[TRYBE AI] Groq returned an empty completion');
+  return content;
 }
 
 // ── Gemini Provider (fallback) ────────────────────────────────────────
@@ -130,7 +140,8 @@ async function callGemini(
       },
     });
     return result.text ?? null;
-  } catch {
+  } catch (error) {
+    console.warn('[TRYBE AI] Gemini request failed', error instanceof Error ? error.message : 'Unknown error');
     return null;
   }
 }
@@ -219,7 +230,8 @@ export function trybeAiProxy(): Plugin {
       if (groqKey()) {
         try {
           text = await callGroq(groqKey(), chatMessages, groqModel());
-        } catch {
+        } catch (error) {
+          console.warn('[TRYBE AI] Groq request failed', error instanceof Error ? error.message : 'Unknown error');
           text = null;
         }
       }
@@ -228,7 +240,8 @@ export function trybeAiProxy(): Plugin {
       if (!text && grokKey()) {
         try {
           text = await callGrok(grokKey(), chatMessages, grokModel());
-        } catch {
+        } catch (error) {
+          console.warn('[TRYBE AI] Grok request failed', error instanceof Error ? error.message : 'Unknown error');
           text = null;
         }
       }
@@ -242,7 +255,8 @@ export function trybeAiProxy(): Plugin {
             .map(m => `${m.role === 'user' ? 'Student' : 'Copilot'}: ${m.content}`)
             .join('\n\n');
           text = await callGemini(geminiKey(), body.system, flatPrompt, geminiModel());
-        } catch {
+        } catch (error) {
+          console.warn('[TRYBE AI] Gemini request failed', error instanceof Error ? error.message : 'Unknown error');
           text = null;
         }
       }
